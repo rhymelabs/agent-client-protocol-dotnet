@@ -1,0 +1,124 @@
+using Acp.Protocol;
+
+namespace Acp;
+
+// Only session/new needs to buffer unknown IDs. For load the request already names the session.
+internal sealed record SessionSetup(string? LoadingId = null, Action<SessionNotification>? OnReplay = null)
+{
+    public Dictionary<string, SessionConfigOption[]> Early { get; } = new(StringComparer.Ordinal);
+    // Captured on the reader, before another operation can close and reopen the same ID.
+    public SessionRegistration? Opened { get; set; }
+}
+
+// Reloading an open ID shares its registration. Loading after a close creates a new
+// one: an old session handle must never operate on the reopened session.
+internal sealed class SessionRegistration(string id)
+{
+    public string Id { get; } = id;
+    public volatile bool Closed;
+    public IReadOnlyList<SessionConfigOption> Options { get; set; } = [];
+    public TaskCompletionSource? Changed { get; set; }
+
+    public void SignalChange()
+    {
+        Changed?.TrySetResult();
+        Changed = null;
+    }
+
+    public void EnsureOpen() => ObjectDisposedException.ThrowIf(Closed, typeof(AcpSession));
+}
+
+// Setup replies, set_config_option replies and config_option_update are snapshots,
+// not patches. The connection reader is the only writer.
+internal sealed class SessionConfigurations(CancellationToken disconnected)
+{
+    readonly Lock gate = new();
+    readonly Dictionary<string, SessionRegistration> current = new(StringComparer.Ordinal);
+
+    public bool IsOpen(string sessionId)
+    {
+        lock (gate) return current.ContainsKey(sessionId);
+    }
+
+    public IReadOnlyList<SessionConfigOption> Snapshot(SessionRegistration session)
+    {
+        lock (gate)
+        {
+            session.EnsureOpen();
+            return session.Options;
+        }
+    }
+
+    public void Close(string sessionId)
+    {
+        lock (gate)
+        {
+            var session = current[sessionId];
+            session.Closed = true;
+            current.Remove(sessionId);
+            session.SignalChange();
+        }
+    }
+
+    public void Open(string sessionId, SessionConfigOption[]? inline, SessionSetup setup)
+    {
+        if (string.IsNullOrWhiteSpace(sessionId)) throw new InvalidDataException("Empty ACP session ID.");
+        var options = inline is { Length: > 0 } ? inline : setup.Early.GetValueOrDefault(sessionId) ?? [];
+        lock (gate)
+        {
+            if (!current.TryGetValue(sessionId, out var session)) current.Add(sessionId, session = new(sessionId));
+            else if (setup.LoadingId == null)
+                throw new InvalidDataException("Agent reused an active session ID for session/new.");
+            setup.Opened = session;
+            Publish(session, options);
+        }
+    }
+
+    public void Replace(string sessionId, SessionConfigOption[] options, SessionSetup? setup = null)
+    {
+        lock (gate)
+        {
+            // Stage replayed snapshots until the load succeeds, even when reloading an open session.
+            if (setup?.LoadingId == sessionId || !current.TryGetValue(sessionId, out var session))
+            {
+                if (setup != null && (setup.LoadingId == null || setup.LoadingId == sessionId))
+                    setup.Early[sessionId] = options;
+                return;
+            }
+            Publish(session, options);
+        }
+    }
+
+    static void Publish(SessionRegistration session, SessionConfigOption[] options)
+    {
+        session.Options = Array.AsReadOnly(options);
+        session.SignalChange();
+    }
+
+    public async Task<IReadOnlyList<SessionConfigOption>> WaitAsync(SessionRegistration session,
+        Func<IReadOnlyList<SessionConfigOption>, bool> matches, CancellationToken ct)
+    {
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct, disconnected);
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            // Capture the snapshot and its wake-up together. Never call host code under
+            // the reader's lock or lose a replacement that arrives during evaluation.
+            IReadOnlyList<SessionConfigOption> snapshot;
+            Task next;
+            lock (gate)
+            {
+                session.EnsureOpen();
+                snapshot = session.Options;
+                session.Changed ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+                next = session.Changed.Task;
+            }
+            if (matches(snapshot)) return snapshot;
+            try { await next.WaitAsync(lifetime.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested && disconnected.IsCancellationRequested)
+            {
+                throw new IOException("ACP connection closed while waiting for session configuration.");
+            }
+        }
+    }
+}

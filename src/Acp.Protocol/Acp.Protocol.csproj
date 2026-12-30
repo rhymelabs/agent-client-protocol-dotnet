@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Schema-derived contracts for a subset of Agent Client Protocol v1.</Description>
+  </PropertyGroup>
+</Project>

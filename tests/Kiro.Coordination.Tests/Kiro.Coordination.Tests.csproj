@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <DefineConstants Condition="'$(KiroPackageVersion)' != ''">$(DefineConstants);PACKAGED</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="TUnit" Version="1.96.0" />
+    <ProjectReference Include="../../src/Acp.Kiro/Acp.Kiro.csproj" Condition="'$(KiroPackageVersion)' == ''" />
+    <PackageReference Include="Acp.Kiro" Version="[$(KiroPackageVersion)]" Condition="'$(KiroPackageVersion)' != ''" />
+    <Compile Include="../Acp.Tests/ScriptedAgent.cs" Link="ScriptedAgent.cs" />
+  </ItemGroup>
+</Project>

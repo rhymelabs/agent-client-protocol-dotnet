@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Async .NET client for Agent Client Protocol v1 over streams.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Acp.Protocol/Acp.Protocol.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Session relationships, peer and Conductor observations, turn monitoring, usage and model selection for Kiro CLI V3 over ACP.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Acp/Acp.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,203 @@
+using System.Text.Json;
+using Acp.Protocol;
+
+namespace Acp.Kiro;
+
+/// <summary>Attach one monitor per connection via AcpClientOptions.OnEvent. Never sends an RPC.</summary>
+/// <remarks>Observe and the report callback run serially on the reader. No completed transcript is stored.</remarks>
+public sealed class KiroSessionMonitor(Action<KiroActivity> report)
+{
+    readonly Action<KiroActivity> emit = report ?? throw new ArgumentNullException(nameof(report));
+    readonly Dictionary<(string Session, string Turn), KiroTurn> active = [];
+    readonly KiroConductor conductor = new(report);
+    readonly KiroPeerMessages peers = new(report);
+
+    public KiroConductorState GetConductorState(string sessionId) => conductor.Get(sessionId);
+
+    public void Observe(AcpEvent item)
+    {
+        switch (item)
+        {
+            case SessionOpened opened:
+                conductor.Catalog(opened.SessionId, opened.ConfigOptions);
+                conductor.Activation(opened.SessionId, KiroMetadata.From(opened.Initial.Value as AcpObject));
+                emit(opened);
+                break;
+            case SessionConfigurationSet configured:
+                conductor.Catalog(configured.SessionId, configured.Response.ConfigOptions);
+                break;
+            case SessionsListed listed:
+                foreach (var row in listed.Page.Sessions)
+                    if (row != null && !string.IsNullOrWhiteSpace(row.SessionId))
+                        conductor.Activation(row.SessionId, KiroMetadata.From(row));
+                break;
+            case SessionUpdateReceived update when update.Scope != UpdateScope.DuringLoad:
+                ObserveUpdate(update.Notification, update.Scope);
+                break;
+            case ExtensionNotification extension: ObserveExtension(extension.Method, extension.Params); break;
+            case PromptReplied reply: emit(reply); break;
+            case SessionClosed closed:
+                LoseTurns(closed.SessionId);
+                conductor.Forget(closed.SessionId);
+                emit(closed);
+                break;
+            case ConnectionEnded ended:
+                LoseTurns(null);
+                conductor.Clear();
+                emit(ended);
+                break;
+        }
+    }
+
+    void ObserveUpdate(SessionNotification notification, UpdateScope scope)
+    {
+        var session = notification.SessionId;
+        var info = KiroMetadata.From(notification.Update.Value as AcpObject);
+        if (string.IsNullOrWhiteSpace(session) || info.Flag("replay") == true) return;
+        if (notification.Update is ConfigOptionUpdate config) conductor.Catalog(session, config.ConfigOptions);
+        if (notification.Update is ToolCall or ToolCallUpdateNotification) peers.ObserveTool(session, notification.Update, info);
+        if (notification.Update is UserMessageChunk && KiroPeerMessage.FromTranscript(notification) is { } peer)
+            peers.Receive(peer);
+        if (info.ValueKind != JsonValueKind.Object) return;
+
+        // Kiro sets the wake flag on message/thought chunks and sometimes tool calls,
+        // not necessarily on turn_start. replayId is also present on *live* chunks.
+        if (notification.Update is AgentMessageChunk or AgentThoughtChunk or ToolCall or ToolCallUpdateNotification)
+        {
+            if (info.Field("agentInitiated").ValueKind == JsonValueKind.True)
+                ObserveTurn(session, info, scope, KiroTurnPhase.AgentInitiationReported);
+            return;
+        }
+        if (notification.Update is not SessionInfoUpdate) return;
+        switch (info.Text("kind"))
+        {
+            case "turn_start": ObserveTurn(session, info, scope, KiroTurnPhase.Started); break;
+            case "turn_completion": ObserveTurn(session, info, scope, KiroTurnPhase.CompletionReported); break;
+            case "turn_end": ObserveTurn(session, info, scope, KiroTurnPhase.Ended); break;
+            case "session_usage": emit(new KiroSessionUsage(session, KiroUsage.Amounts(info.Field("credits")))); break;
+            case "context_usage": emit(KiroUsage.Context(session, info)); break;
+            case "steering_injected":
+                var notice = info.Field("notification");
+                emit(new KiroSteeringInjected(session, info.Text("messageId"), notice.Text("notifyId"),
+                    notice.Text("sender"), notice.Text("callerSessionId")));
+                if (notice.Text("sender") == "peer")
+                    peers.Receive(new(session, notice.Text("callerSessionId"), notice.Text("notifyId"),
+                        notice.Text("status") ?? info.Text("notificationSeverity"), info.Text("content"), KiroPeerMessageSource.Steering));
+                break;
+            case "focus_update":
+                var activity = info.Field("activity");
+                emit(new KiroSessionFocus(session, info.Text("status"), Boolean(activity.Field("turnActive")),
+                    Count(activity.Field("runningWorkflows")), Count(activity.Field("pausedWorkflows"))));
+                break;
+            default:
+                if (notification.GetKiroModelEvent() is { } model) emit(model);
+                break;
+        }
+    }
+
+    void ObserveTurn(string session, JsonElement info, UpdateScope scope, KiroTurnPhase phase)
+    {
+        string? id = Identifier(info, "turnId");
+        string? execution = Identifier(info, "executionId");
+        var prior = id == null ? null : active.GetValueOrDefault((session, id));
+        // Never apply an ambiguous terminal or wake to the most recent turn by position.
+        bool conflict = prior?.ExecutionId != null && execution != null && prior.ExecutionId != execution;
+        if (conflict) prior = null;
+        var initiated = Boolean(info.Field("agentInitiated"));
+        var reason = initiated == true ? info.Text("agentInitiatedReason") : null;
+        var turn = prior ?? new KiroTurn(session, id, execution, phase);
+        var updated = turn with
+        {
+            Phase = phase,
+            ExecutionId = turn.ExecutionId ?? execution,
+            AgentInitiated = turn.AgentInitiated == true ? true : initiated ?? turn.AgentInitiated,
+            AgentInitiatedReason = turn.AgentInitiatedReason ?? reason
+        };
+        switch (phase)
+        {
+            case KiroTurnPhase.Started:
+                if (prior != null) return;
+                updated = updated with { StartScope = scope, StartedAt = Timestamp(info) };
+                if (id != null && !conflict) active.Add((session, id), updated);
+                break;
+            case KiroTurnPhase.AgentInitiationReported:
+                // Successive chunks may repeat the same evidence. Emit the first and any new reason only.
+                if (prior is { AgentInitiated: true } && prior.AgentInitiatedReason == updated.AgentInitiatedReason) return;
+                if (prior != null) active[(session, id!)] = updated;
+                break;
+            case KiroTurnPhase.CompletionReported:
+                updated = updated with { Completion = KiroUsage.Completion(info) };
+                if (prior != null) active[(session, id!)] = updated;
+                break;
+            case KiroTurnPhase.Ended:
+                updated = updated with
+                {
+                    EndedAt = Timestamp(info),
+                    StopReason = info.Text("stopReason") ?? info.Field("turnEnd").Text("stopReason")
+                };
+                if (prior != null) active.Remove((session, id!));
+                if (!conflict && !active.Keys.Any(key => key.Session == session)) peers.Lose(session);
+                break;
+        }
+        emit(updated);
+    }
+
+    void LoseTurns(string? session)
+    {
+        peers.Lose(session);
+        foreach (var (key, turn) in active)
+        {
+            if (session != null && key.Session != session) continue;
+            active.Remove(key);
+            emit(turn with { Phase = KiroTurnPhase.ObservationLost });
+        }
+    }
+
+    void ObserveExtension(string method, JsonElement data)
+    {
+        if (method == "_kiro/progressive_context/items_changed" && Identifier(data, "sessionId") is string session)
+            conductor.Resources(session, data);
+        else if (method == "_kiro/sessions/changed")
+        {
+            if (data.Field("upserted") is { ValueKind: JsonValueKind.Array } rows)
+                foreach (var row in rows.EnumerateArray())
+                    if (Identifier(row, "sessionId") is string id)
+                    {
+                        conductor.Activation(id, row);
+                        emit(new KiroSessionPatch(id, row));
+                    }
+            foreach (var id in KiroRoster.RemovedIds(data))
+            {
+                LoseTurns(id);
+                conductor.Forget(id);
+                emit(new KiroSessionRemoved(id));
+            }
+        }
+        else if (method == "_kiro/session/notify" && Identifier(data, "sessionId") is string recipient &&
+            data.Text("sender") is string sender && data.Text("message") is string message)
+        {
+            var note = new KiroSessionNotice(recipient, data.Text("callerSessionId"), sender, data.Text("severity"),
+                message, data.Text("notifyId"), data.Text("workflowId"), data.Text("nodeId"), Count(data.Field("deliveryCount")));
+            emit(note);
+            if (sender == "peer") peers.Receive(new(recipient, note.CallerSessionId, note.NotifyId, note.Severity,
+                message, KiroPeerMessageSource.Notice));
+        }
+        else if (method.StartsWith("_kiro/workflow/", StringComparison.Ordinal) &&
+            Identifier(data, "parentSessionId") is string parent && Identifier(data, "workflowId") is string workflow)
+        {
+            emit(new KiroWorkflowEvent(parent, workflow, method, data.Text("nodeId"), data.Text("status")));
+        }
+    }
+
+    static string? Identifier(JsonElement data, string field) =>
+        data.Text(field) is { } id && !string.IsNullOrWhiteSpace(id) ? id : null;
+
+    static DateTimeOffset? Timestamp(JsonElement info) => info.Field("timestamp") is { ValueKind: JsonValueKind.String } value
+        && value.TryGetDateTimeOffset(out var time) ? time : null;
+
+    static bool? Boolean(JsonElement value) => value.ValueKind is JsonValueKind.True or JsonValueKind.False
+        ? value.GetBoolean() : null;
+
+    static int? Count(JsonElement value) => value.ValueKind == JsonValueKind.Number &&
+        value.TryGetInt32(out var n) && n >= 0 ? n : null;
+}
