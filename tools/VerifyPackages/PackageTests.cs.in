@@ -1,0 +1,82 @@
+using System.IO.Compression;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Xml.Linq;
+using Acp.Kiro;
+using Acp.Protocol;
+
+namespace Acp.Tests;
+
+public class PackageTests
+{
+    static string VersionOf(Assembly assembly) =>
+        assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[0];
+
+    static readonly string Version = VersionOf(typeof(PackageTests).Assembly);
+
+    static ZipArchive Open(string id) => ZipFile.OpenRead(Path.Combine(
+        Environment.GetEnvironmentVariable("ACP_VERIFY_FEED")!, $"{id}.{Version}.nupkg"));
+
+    [Test]
+    public async Task Loaded_assemblies_match_the_packed_dependency_chain()
+    {
+        await Check(typeof(AcpJson).Assembly, "Acp.Protocol", null);
+        await Check(typeof(AcpClient).Assembly, "Acp", "Acp.Protocol");
+        await Check(typeof(KiroSessionMonitor).Assembly, "Acp.Kiro", "Acp");
+    }
+
+    static async Task Check(Assembly assembly, string id, string? dependency)
+    {
+        using var package = Open(id);
+        CheckManifest(package, id, Version, dependency);
+        await Assert.That(assembly.GetName().Name).IsEqualTo(id);
+        await Assert.That(VersionOf(assembly)).IsEqualTo(Version);
+        using var packed = package.GetEntry($"lib/net11.0/{id}.dll")?.Open()
+            ?? throw new InvalidDataException($"Missing {id}.dll in the package.");
+        using var loaded = File.OpenRead(assembly.Location);
+        if (!SHA256.HashData(loaded).SequenceEqual(SHA256.HashData(packed)))
+            throw new InvalidDataException($"Loaded {id}.dll does not match the package.");
+    }
+
+    static void CheckManifest(ZipArchive package, string id, string version, string? dependency)
+    {
+        using var nuspec = package.Entries.Single(e => e.FullName.EndsWith(".nuspec", StringComparison.Ordinal)).Open();
+        var root = XDocument.Load(nuspec).Root!;
+        var ns = root.Name.Namespace;
+        var metadata = root.Element(ns + "metadata")!;
+        if ((string?)metadata.Element(ns + "id") != id || (string?)metadata.Element(ns + "version") != version)
+            throw new InvalidDataException($"Expected {id} {version}.");
+        var group = metadata.Element(ns + "dependencies")!.Elements().Single();
+        var entries = group.Elements().Select(e => (e.Name, (string?)e.Attribute("id"), (string?)e.Attribute("version")));
+        if (group.Name != ns + "group" || (string?)group.Attribute("targetFramework") != "net11.0" ||
+            !entries.SequenceEqual(dependency is null ? [] : [(ns + "dependency", dependency, version)]))
+            throw new InvalidDataException($"Unexpected dependency graph for {id} {version}.");
+    }
+
+    [Test]
+    public async Task Incorrect_package_version_is_rejected_even_with_the_right_name_and_dependencies()
+    {
+        using var package = Open("Acp.Protocol");
+        await Assert.That(() => CheckManifest(package, "Acp.Protocol", Version + ".wrong", null)).Throws<InvalidDataException>();
+    }
+
+    [Test]
+    public async Task Offline_consumer_observes_startup_and_live_acknowledgment_but_not_replayed_acknowledgment()
+    {
+        await Assert.That(Environment.GetEnvironmentVariable("KIRO_LIVE_COORDINATION")).IsNull();
+        await using var peer = new ScriptedAgent();
+        var activities = new List<KiroActivity>();
+        var monitor = new KiroSessionMonitor(activities.Add);
+        var connecting = AcpClient.ConnectAsync(peer.Input, peer.Output, new() { OnEvent = monitor.Observe }, peer.Deadline);
+        var init = await peer.ReceiveAsync("initialize");
+        await peer.SendAsync("""{"jsonrpc":"2.0","method":"_kiro/memory/syncStatus","params":{"state":"resolving"}}""");
+        await peer.ReplyAsync(init, """{"protocolVersion":1}""");
+        await using var client = await connecting;
+        const string ack = """{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"session_info_update","_meta":{"kiro":{"kind":"user_message_id_assigned","userMessageId":"m"}}}}}""";
+        await peer.SendAsync(ack.Replace("\"kind\":", "\"replay\":true,\"kind\":"));
+        await peer.SendAsync(ack);
+        await peer.OpenAsync(client, "fence");
+        await Assert.That(activities is [KiroMemorySyncStatus { State: "resolving" },
+            KiroUserMessageIdAssigned { SessionId: "s", UserMessageId: "m", Scope: UpdateScope.OutsidePrompt }, SessionOpened]).IsTrue();
+    }
+}
