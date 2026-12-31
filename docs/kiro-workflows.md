@@ -36,6 +36,16 @@ With an existing `AcpClient`, use `ListKiroWorkflowsAsync(sessionId, ct)` and `L
 
 Snapshots expose the full `Result` and per-row `Fields`, including unmodeled plans and recipe metadata. Empty arrays are valid. Malformed required data raises `InvalidDataException` rather than returning a partial list. Session-scoped reads and inspection were observed on 3.12 and 3.14, including with workflows disabled.
 
+## Create or load explicitly
+
+`await client.CreateKiroWorkflowAsync(new KiroWorkflowCreateRequest(parentSessionId, workflowPath), ct)` sends `_kiro/workflow/new` with `{parentSessionId, workflowPath, inputs:{}}`. The path is passed to the agent, not opened locally. Supply `Inputs` as a string map and optional `WorkspacePaths` and `RunLabel` only for the intended scope. This is not a launch setting, a prompt or an invocation. Inline definitions are not wire-verified here and are not supported by this helper.
+
+- Check `InitialState.ParentSessionId`, `InitialState.WorkflowId`, `Root` and optional `Warnings` before deciding whether to invoke separately. The SDK requires both workflow IDs to agree and the initial parent to match the request. `running` with a `pending` root is possible before invocation.
+- `await client.LoadKiroWorkflowAsync(workflowId, ct)` sends `_kiro/workflow/load` with **only** `{workflowId}`. Both returned workflow IDs must match. Compare `State.ParentSessionId` with your expected parent before acting. `StepSessions` reports `NodeId`, `NodePath` and worker `SessionId`; it can be empty and does not open ACP sessions. Both operations retain the complete `Result`.
+- Use `inspect` for a snapshot alone. Static handler evidence indicates `load` replaces the notification bridge for a resident run but can return disk state without installing one. A load reply proves neither ownership nor future delivery. Coordinate with other observers before loading.
+
+Path creation and load were observed on 3.12 and 3.14 even with workflows disabled. Nonempty inputs, workspace paths, a run label, advisories and populated step sessions were observed on 3.12. Creation can be refused, including for a session held elsewhere (`SessionHeldElsewhereError`, static evidence); load can report `WorkflowNotFoundError`. Check `AcpException.ErrorData` rather than assuming a particular error from its code. Neither error triggers another operation.
+
 ## Explicit mutations — potentially billable
 
 Each method below sends one request via `AcpClient.CallExtensionAsync` under `_kiro/workflow/`. The request/reply shapes were observed on 3.12; advertisement on 3.14 alone does not establish current runtime behavior. None runs in response to a notification, error, cancellation or disposal.

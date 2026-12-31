@@ -7,7 +7,7 @@ namespace Acp.Kiro;
 public sealed record KiroWorkflowRecipeList(IReadOnlyList<KiroWorkflowRecipe> Recipes, JsonElement Result);
 public sealed record KiroWorkflowList(IReadOnlyList<KiroWorkflowRun> Runs, JsonElement Result);
 
-/// <summary>A list row or inspected state. Running does not imply that a step has started.</summary>
+/// <summary>A list row or run snapshot. Running does not imply that a step has started.</summary>
 public sealed record KiroWorkflowRun(string WorkflowId, string ParentSessionId, string WorkflowName, string Status,
     JsonElement Fields)
 {
@@ -70,10 +70,18 @@ public static class KiroWorkflows
         ArgumentException.ThrowIfNullOrWhiteSpace(workflowId);
         var reply = await CallAsync(client, "_kiro/workflow/inspect", new() { ["workflowId"] = workflowId }, cancellationToken)
             .ConfigureAwait(false);
-        if (reply.Text("workflowId") != workflowId || KiroWorkflowRun.Parse(reply.Field("state")) is not { } state ||
-            state.WorkflowId != workflowId || KiroWorkflowNode.Parse(state.Fields.Field("root")) is not { } root)
-            throw new InvalidDataException("Kiro returned invalid or mismatched workflow state.");
+        var (state, root) = ReadState(reply, "state");
         return new(state, root, reply);
+    }
+
+    internal static (KiroWorkflowRun State, KiroWorkflowNode Root) ReadState(JsonElement reply, string field)
+    {
+        // CallAsync checks the request selector. Require both returned workflow IDs even for a new run.
+        if (KiroWorkflowRun.Parse(reply.Field(field)) is not { } state || reply.Text("workflowId") != state.WorkflowId ||
+            ConflictingEcho(reply, "parentSessionId", state.ParentSessionId) ||
+            KiroWorkflowNode.Parse(state.Fields.Field("root")) is not { } root)
+            throw new InvalidDataException("Kiro returned invalid or mismatched workflow state.");
+        return (state, root);
     }
 
     internal static async Task<JsonElement> CallAsync(AcpClient client, string method, JsonObject parameters,
@@ -84,9 +92,13 @@ public static class KiroWorkflows
         var reply = await client.CallExtensionAsync(method, JsonElement.Parse(parameters.ToJsonString()), cancellationToken)
             .ConfigureAwait(false);
         // Some methods return only a status. An explicit conflicting echo is never an acknowledgment.
-        var key = parameters.ContainsKey("workflowId") ? "workflowId" : "sessionId";
-        if (reply.Field(key).ValueKind != JsonValueKind.Undefined && reply.Text(key) != parameters[key]!.GetValue<string>())
+        var key = parameters.ContainsKey("workflowId") ? "workflowId" :
+            parameters.ContainsKey("parentSessionId") ? "parentSessionId" : "sessionId";
+        if (ConflictingEcho(reply, key, parameters[key]!.GetValue<string>()))
             throw new InvalidDataException($"Kiro returned a mismatched {key} for {method}.");
         return reply;
     }
+
+    internal static bool ConflictingEcho(JsonElement fields, string key, string expected) =>
+        fields.Field(key).ValueKind != JsonValueKind.Undefined && fields.Text(key) != expected;
 }
