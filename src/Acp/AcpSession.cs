@@ -44,6 +44,18 @@ public sealed class AcpSession
             AcpJson.Default.CloseSessionResponse, cancellationToken, session: registration);
     }
 
+    /// <summary>Standard ACP mode snapshot, independent of configuration selectors.</summary>
+    public SessionModes Modes => connection.Configurations.ModeSnapshot(registration);
+
+    /// <summary>Request an advertised mode. The reply acknowledges the request; it does not update Modes.</summary>
+    public Task<SetSessionModeResponse> SetModeAsync(string modeId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(modeId);
+        var request = new SetSessionModeRequest { SessionId = Id, ModeId = modeId };
+        return connection.CallAsync(AcpMethods.SessionSetMode, request, AcpJson.Default.SetSessionModeRequest,
+            AcpJson.Default.SetSessionModeResponse, cancellationToken, session: registration);
+    }
+
     /// <summary>Latest complete configuration snapshot in wire order. May be empty before discovery.</summary>
     public IReadOnlyList<SessionConfigOption> ConfigOptions => connection.Configurations.Snapshot(registration);
 

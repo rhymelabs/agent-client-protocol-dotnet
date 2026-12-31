@@ -23,7 +23,7 @@ public static class KiroConfigurationExtensions
             Read(options, "workflowLaunch"));
     }
 
-    static KiroConfigurationSelector? Read(IReadOnlyList<SessionConfigOption> options, string id)
+    internal static KiroConfigurationSelector? Read(IReadOnlyList<SessionConfigOption> options, string id)
     {
         try
         {

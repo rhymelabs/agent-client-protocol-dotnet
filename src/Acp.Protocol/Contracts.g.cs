@@ -271,6 +271,29 @@ public sealed record SetSessionConfigOptionResponse : AcpObject
     [JsonPropertyName("configOptions")] public required SessionConfigOption[] ConfigOptions { get; init; }
 }
 
+public sealed record SessionMode : AcpObject
+{
+    [JsonPropertyName("id")] public required string Id { get; init; }
+    [JsonPropertyName("name")] public required string Name { get; init; }
+    [JsonPropertyName("description")] public string? Description { get; init; }
+}
+
+public sealed record SessionModeState : AcpObject
+{
+    [JsonPropertyName("currentModeId")] public required string CurrentModeId { get; init; }
+    [JsonPropertyName("availableModes")] public required SessionMode[] AvailableModes { get; init; }
+}
+
+public sealed record SetSessionModeRequest : AcpObject
+{
+    [JsonPropertyName("sessionId")] public required string SessionId { get; init; }
+    [JsonPropertyName("modeId")] public required string ModeId { get; init; }
+}
+
+public sealed record SetSessionModeResponse : AcpObject
+{
+}
+
 public union ConfigValue(string, bool);
 
 public sealed record UserMessageChunk : AcpObject
@@ -651,10 +674,14 @@ internal sealed class SessionConfigOptionConverter() : TaggedConverter<SessionCo
 [JsonSerializable(typeof(SessionInfoUpdate))]
 [JsonSerializable(typeof(SessionMessage))]
 [JsonSerializable(typeof(SessionMessageChunk))]
+[JsonSerializable(typeof(SessionMode))]
+[JsonSerializable(typeof(SessionModeState))]
 [JsonSerializable(typeof(SessionNotification))]
 [JsonSerializable(typeof(SessionUpdate))]
 [JsonSerializable(typeof(SetSessionConfigOptionRequest))]
 [JsonSerializable(typeof(SetSessionConfigOptionResponse))]
+[JsonSerializable(typeof(SetSessionModeRequest))]
+[JsonSerializable(typeof(SetSessionModeResponse))]
 [JsonSerializable(typeof(SubagentUpdate))]
 [JsonSerializable(typeof(TextContent))]
 [JsonSerializable(typeof(ToolCall))]

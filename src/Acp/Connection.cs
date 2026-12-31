@@ -68,15 +68,16 @@ internal sealed class Connection : IAsyncDisposable
             TResponse response = default!;
             // A new ID becomes known only on reply. Check it and register it atomically
             // with respect to other callers reserving that ID, including for deletion.
-            void Open(string id, SessionStart initial, SessionConfigOption[]? config)
+            void Open(string id, SessionStart initial, SessionConfigOption[]? config, JsonElement? rawModes)
             {
+                var modes = SessionModes.FromSetup(rawModes, setup!.EarlyModes.GetValueOrDefault(id));
                 lock (gate)
                 {
                     if (initial is NewSessionResponse && bySession.GetValueOrDefault(id) is { Reply.Task.IsCompleted: false })
                         throw new InvalidDataException("Agent assigned an ACP session ID with a pending operation.");
-                    Configurations.Open(id, config, setup!);
+                    Configurations.Open(id, config, modes, setup);
                 }
-                options.OnEvent?.Invoke(new SessionOpened(id, initial) { ConfigOptions = setup!.Opened!.Options });
+                options.OnEvent?.Invoke(new SessionOpened(id, initial) { ConfigOptions = setup.Opened!.Options, Modes = modes });
             }
             // Apply the reply on the reader, before it can consume a newer notification.
             void Decode(JsonElement result)
@@ -85,13 +86,13 @@ internal sealed class Connection : IAsyncDisposable
                 switch (response)
                 {
                     case NewSessionResponse created:
-                        Open(created.SessionId, created, created.ConfigOptions);
+                        Open(created.SessionId, created, created.ConfigOptions, created.Modes);
                         break;
                     case LoadSessionResponse loaded when request is LoadSessionRequest load:
-                        Open(load.SessionId, loaded, loaded.ConfigOptions);
+                        Open(load.SessionId, loaded, loaded.ConfigOptions, loaded.Modes);
                         break;
                     case ResumeSessionResponse resumed when request is ResumeSessionRequest resume:
-                        Open(resume.SessionId, resumed, resumed.ConfigOptions);
+                        Open(resume.SessionId, resumed, resumed.ConfigOptions, resumed.Modes);
                         break;
                     case ForkSessionResponse forked when request is ForkSessionRequest source:
                         lock (gate)
@@ -128,6 +129,10 @@ internal sealed class Connection : IAsyncDisposable
                 session?.EnsureOpen();
                 if (slot != null && bySession.ContainsKey(slot))
                     throw new InvalidOperationException("An overlapping request needs a different session ID.");
+                // Validate against the latest successful setup while reserving the session slot.
+                if (request is SetSessionModeRequest mode &&
+                    !Configurations.ModeSnapshot(session!).AvailableModes.Any(choice => choice.Id == mode.ModeId))
+                    throw new NotSupportedException("The session did not advertise that mode.");
                 if (request is DeleteSessionRequest delete && Configurations.IsOpen(delete.SessionId))
                     throw new InvalidOperationException("Close the session before deleting it.");
                 call = new Pending(++sequence, turn, Decode, setup);
@@ -368,6 +373,8 @@ internal sealed class Connection : IAsyncDisposable
         var setup = call?.Setup;
         if (update.Update is ConfigOptionUpdate config)
             Configurations.Replace(update.SessionId, config.ConfigOptions, setup);
+        else if (update.Update is CurrentModeUpdate mode)
+            Configurations.UpdateMode(update.SessionId, mode.CurrentModeId, setup);
         bool reopening = setup?.SessionId == update.SessionId;
         bool loading = reopening && !setup!.Resuming;
         var turn = call?.Turn;

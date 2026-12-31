@@ -11,6 +11,7 @@ public sealed record SessionOpened(string SessionId, SessionStart Initial)
 {
     /// <summary>Effective snapshot, including any early configuration staged before the reply.</summary>
     public IReadOnlyList<SessionConfigOption> ConfigOptions { get; init; } = [];
+    public SessionModes Modes { get; init; } = new(null, []);
 }
 public sealed record SessionsListed(ListSessionsResponse Page);
 public sealed record SessionConfigurationSet(string SessionId, SetSessionConfigOptionResponse Response);
