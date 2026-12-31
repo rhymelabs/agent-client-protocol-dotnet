@@ -11,6 +11,6 @@
   <ItemGroup>
     <None Include="../../README.md;../../LICENSE;../../THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="/" />
     <None Include="../../schema/LICENSE" Pack="true" PackagePath="schema/" />
-    <None Include="../../docs/kiro-v3.md" Pack="true" PackagePath="docs/" />
+    <None Include="../../docs/*.md" Pack="true" PackagePath="docs/" />
   </ItemGroup>
 </Project>

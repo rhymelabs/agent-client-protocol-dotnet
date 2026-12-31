@@ -2,6 +2,11 @@
 
 Kiro CLI V3 speaks ACP wire v1. The [V3 migration guide](https://kiro.dev/docs/cli/v3/acp-migration/) describes the launch flag, session configuration and optional extensions. The host must choose V3 explicitly. Neither ACP version negotiation nor an installed CLI version identifies the available model choices.
 
+## Alpha.8 additions (offline validation)
+
+- [Steering and consent](kiro-interactions.md), [MCP, event and configuration discovery](kiro-discovery.md), and [workflow notifications, reads and controls](kiro-workflows.md) have scripted coverage. The earlier live trials below do not validate these new APIs.
+- ACP [resume and deletion](client-lifecycle.md) require separate advertised capabilities; do not assume a Kiro release supports them. The adapter treats a bare saved model/effort pair conservatively on resume, as on load. `DuringResume` is not a replay marker. The monitor waits for `SessionOpened` to apply a staged resume catalog. `SessionDeleted` clears that ID's turn, steering and Conductor state; it is a client RPC acknowledgment, not a roster notification.
+
 ## Live CLI check without a prompt
 
 From the repository root, with a signed-in `kiro-cli` on `PATH`:
@@ -191,7 +196,7 @@ These are observations of one installation, not delivery guarantees or billing e
 dotnet pack Acp.slnx -c Release -o artifacts/packages --no-restore
 scratch=$(mktemp -d)
 NUGET_PACKAGES="$scratch/cache" dotnet build tests/Kiro.Coordination.Tests -c Release \
-  -p:KiroPackageVersion=0.1.0-alpha.6 -p:ArtifactsPath="$scratch/build" \
+  -p:KiroPackageVersion=0.1.0-alpha.8 -p:ArtifactsPath="$scratch/build" \
   --source "$PWD/artifacts/packages" --source "$HOME/.nuget/packages"
 suite="$scratch/build/bin/Kiro.Coordination.Tests/release/Kiro.Coordination.Tests.dll"
 dotnet "$suite" --treenode-filter '/*/*/CoordinationControls/*'
