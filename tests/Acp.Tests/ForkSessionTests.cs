@@ -1,3 +1,4 @@
+using Acp.Kiro;
 using Acp.Protocol;
 
 namespace Acp.Tests;
@@ -45,6 +46,30 @@ public class ForkSessionTests
         await peer.ReplyAsync(await peer.ReceiveAsync("session/close"), "{}");
         await close;
         await Assert.That(parent.IsClosed).IsFalse();
+    }
+
+    [Test]
+    public async Task Fork_snapshot_is_not_a_live_mode_change_on_either_session()
+    {
+        await using var peer = new ScriptedAgent();
+        var events = new List<KiroActivity>();
+        var connecting = AcpClient.ConnectAsync(peer.Input, peer.Output,
+            new() { OnEvent = new KiroSessionMonitor(events.Add).Observe }, peer.Deadline);
+        await peer.ReplyAsync(await peer.ReceiveAsync("initialize"),
+            """{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"fork":{}}}}""");
+        await using var client = await connecting;
+        var parent = await peer.OpenAsync(client, "parent");
+        var fork = parent.ForkAsync(Cwd, peer.Deadline);
+        await peer.ReplyAsync(await peer.ReceiveAsync("session/fork"),
+            """{"sessionId":"child","modes":{"currentModeId":"x","availableModes":[{"name":"X","id":"x"}]}}""");
+        var load = client.LoadSessionAsync((await fork).SessionId, Cwd, peer.Deadline);
+        await peer.ReplyAsync(await peer.ReceiveAsync("session/load"), "{}");
+        var child = await load;
+        await Assert.That(events is [SessionOpened, SessionForked { SourceSessionId: "parent", Response.SessionId: "child" },
+            SessionOpened { SessionId: "child", Modes.CurrentModeId: null }]).IsTrue();
+        await Assert.That(async () => await parent.SetModeAsync("x", peer.Deadline)).Throws<NotSupportedException>();
+        await Assert.That(async () => await child.SetModeAsync("x", peer.Deadline)).Throws<NotSupportedException>();
+        await peer.OpenAsync(client, "fence");
     }
 
     [Test]

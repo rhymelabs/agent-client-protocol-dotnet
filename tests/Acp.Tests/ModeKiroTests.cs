@@ -1,6 +1,5 @@
 using System.Text.Json;
 using Acp.Kiro;
-using Acp.Protocol;
 
 namespace Acp.Tests;
 

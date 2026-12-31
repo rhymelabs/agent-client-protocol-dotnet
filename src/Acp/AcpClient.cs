@@ -70,10 +70,15 @@ public sealed class AcpClient : IAsyncDisposable
     public Task<JsonElement> CallExtensionAsync(string method, JsonElement parameters,
         CancellationToken cancellationToken = default)
     {
+        ValidateExtension(method, parameters);
+        return connection.CallAsync(method, parameters, AcpJson.Default.JsonElement, AcpJson.Default.JsonElement, cancellationToken);
+    }
+
+    internal static void ValidateExtension(string method, JsonElement parameters)
+    {
         ArgumentException.ThrowIfNullOrWhiteSpace(method);
         if (method.Length < 2 || method[0] != '_') throw new ArgumentException("Expected an ACP extension method.", nameof(method));
         if (parameters.ValueKind != JsonValueKind.Object) throw new ArgumentException("Expected an object.", nameof(parameters));
-        return connection.CallAsync(method, parameters, AcpJson.Default.JsonElement, AcpJson.Default.JsonElement, cancellationToken);
     }
 
     bool Advertised(string method) => Agent.AgentCapabilities?.SessionCapabilities is

@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using System.Threading.Channels;
 using Acp.Protocol;
 
@@ -89,6 +90,20 @@ public sealed class AcpSession
         var request = new SetSessionConfigOptionRequest { SessionId = Id, ConfigId = configId, Value = value };
         return connection.CallAsync(AcpMethods.SessionSetConfigOption, request, AcpJson.Default.SetSessionConfigOptionRequest,
             AcpJson.Default.SetSessionConfigOptionResponse, cancellationToken, session: registration);
+    }
+
+    /// <summary>Send a session-scoped vendor request during this session's active client prompt only.</summary>
+    /// <remarks>One at a time. The caller is responsible for vendor support and semantics. This checks
+    /// local dispatch timing, not remote turn identity. Cancellation after dispatch ends the connection.</remarks>
+    public Task<JsonElement> CallPromptExtensionAsync(string method, JsonElement parameters,
+        CancellationToken cancellationToken = default)
+    {
+        AcpClient.ValidateExtension(method, parameters);
+        if (!parameters.TryGetProperty("sessionId", out var id) || id.ValueKind != JsonValueKind.String ||
+            id.GetString() != Id || parameters.EnumerateObject().Count(field => field.NameEquals("sessionId")) != 1)
+            throw new ArgumentException("Expected this session's ID exactly once.", nameof(parameters));
+        return connection.CallAsync(method, parameters, AcpJson.Default.JsonElement, AcpJson.Default.JsonElement,
+            cancellationToken, promptSession: registration);
     }
 
     public async IAsyncEnumerable<PromptEvent> PromptAsync(string text,

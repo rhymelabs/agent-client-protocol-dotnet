@@ -16,6 +16,9 @@ internal sealed class Connection : IAsyncDisposable
         public Turn? Turn { get; } = turn;
         public SessionSetup? Setup { get; } = setup;
         public volatile bool Dispatched;
+        public volatile bool Responded;
+        public bool AcceptsExtension => Dispatched && !Responded && !Reply.Task.IsCompleted &&
+            Turn is { Cancellation.IsCancellationRequested: false };
         public TaskCompletionSource Reply { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public void Complete(JsonElement result)
@@ -40,6 +43,9 @@ internal sealed class Connection : IAsyncDisposable
     // A read-only session/list has no slot: all of its data comes back by RPC ID.
     readonly Dictionary<long, Pending> pending = [];
     readonly Dictionary<string, Pending> bySession = new(StringComparer.Ordinal);
+    // An extension can outlive the original prompt reply. Don't start another operation on
+    // that ID until it settles, and never replace the prompt's update/permission routing.
+    readonly HashSet<string> promptExtensions = new(StringComparer.Ordinal);
     readonly Dictionary<string, AgentTurn> agentTurns = new(StringComparer.Ordinal);
     Exception? closed;
     long sequence;
@@ -55,9 +61,10 @@ internal sealed class Connection : IAsyncDisposable
 
     public async Task<TResponse> CallAsync<TRequest, TResponse>(string method, TRequest request,
         JsonTypeInfo<TRequest> requestType, JsonTypeInfo<TResponse> responseType,
-        CancellationToken cancellationToken, Turn? turn = null, SessionSetup? setup = null, SessionRegistration? session = null)
+        CancellationToken cancellationToken, Turn? turn = null, SessionSetup? setup = null,
+        SessionRegistration? session = null, SessionRegistration? promptSession = null)
     {
-        Pending? call = null;
+        Pending? call = null, promptOwner = null;
         string? slot = request is DeleteSessionRequest deletion ? deletion.SessionId :
             setup == null ? session?.Id : setup.SessionId ?? string.Empty;
         bool sent = false;
@@ -127,8 +134,17 @@ internal sealed class Connection : IAsyncDisposable
             {
                 if (closed != null) throw new IOException("ACP connection closed.", closed);
                 session?.EnsureOpen();
-                if (slot != null && bySession.ContainsKey(slot))
+                if (slot != null && (bySession.ContainsKey(slot) || promptExtensions.Contains(slot)))
                     throw new InvalidOperationException("An overlapping request needs a different session ID.");
+                if (promptSession != null)
+                {
+                    promptSession.EnsureOpen();
+                    promptOwner = bySession.GetValueOrDefault(promptSession.Id);
+                    if (promptOwner is not { AcceptsExtension: true })
+                        throw new InvalidOperationException("A dispatched, active client prompt is required.");
+                    if (!promptExtensions.Add(promptSession.Id))
+                        throw new InvalidOperationException("A prompt extension is already pending on this session.");
+                }
                 // Validate against the latest successful setup while reserving the session slot.
                 if (request is SetSessionModeRequest mode &&
                     !Configurations.ModeSnapshot(session!).AvailableModes.Any(choice => choice.Id == mode.ModeId))
@@ -145,7 +161,7 @@ internal sealed class Connection : IAsyncDisposable
             }
             expired?.Dispose();
             await SendAsync(() => new JsonObject { ["id"] = call.Id, ["method"] = method, ["params"] = args },
-                cancellationToken, call).ConfigureAwait(false);
+                cancellationToken, call, promptOwner).ConfigureAwait(false);
             sent = true;
             await call.Reply.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
             return response;
@@ -165,6 +181,7 @@ internal sealed class Connection : IAsyncDisposable
                 {
                     pending.Remove(call.Id);
                     if (slot != null) bySession.Remove(slot);
+                    if (promptSession != null) promptExtensions.Remove(promptSession.Id);
                 }
             }
             turn?.Updates.Writer.TryComplete();
@@ -219,6 +236,7 @@ internal sealed class Connection : IAsyncDisposable
                 lock (gate) call = hasId ? pending.GetValueOrDefault(id.GetInt64()) : null;
                 if (call == null || !call.Dispatched || call.Reply.Task.IsCompleted)
                     throw new InvalidDataException("Unexpected ACP response ID.");
+                call.Responded = true;
                 bool failed = frame.TryGetProperty("error", out var error);
                 if (failed == frame.TryGetProperty("result", out var result))
                     throw new JsonException("Expected either result or error.");
@@ -394,7 +412,8 @@ internal sealed class Connection : IAsyncDisposable
             throw new IOException("The prompt consumer fell behind the ACP update stream.");
     }
 
-    async Task SendAsync(Func<JsonObject> create, CancellationToken cancellationToken, Pending? request = null)
+    async Task SendAsync(Func<JsonObject> create, CancellationToken cancellationToken, Pending? request = null,
+        Pending? promptOwner = null)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(stop.Token, cancellationToken);
         await writes.WaitAsync(lifetime.Token).ConfigureAwait(false);
@@ -403,11 +422,14 @@ internal sealed class Connection : IAsyncDisposable
             var message = create();
             message["jsonrpc"] = "2.0";
             byte[] line = Encoding.UTF8.GetBytes(message.ToJsonString() + "\n");
+            // The prompt may have finished or been cancelled while we waited for the writer.
+            if (promptOwner is { AcceptsExtension: false })
+                throw new InvalidOperationException("The prompt ended before extension dispatch.");
             if (request != null) request.Dispatched = true;
             await output.WriteAsync(line, lifetime.Token).ConfigureAwait(false);
             await output.FlushAsync(lifetime.Token).ConfigureAwait(false);
         }
-        catch (Exception ex) { Close(ex); throw; }
+        catch (Exception ex) when (promptOwner == null || request!.Dispatched) { Close(ex); throw; }
         finally { writes.Release(); }
     }
 
