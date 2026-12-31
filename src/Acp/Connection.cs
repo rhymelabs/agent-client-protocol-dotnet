@@ -27,7 +27,7 @@ internal sealed class Connection : IAsyncDisposable
 
     public SessionConfigurations Configurations { get; }
 
-    readonly StreamReader reader;
+    readonly IncomingFrames reader;
     readonly Stream output;
     readonly AcpClientOptions options;
     readonly SemaphoreSlim writes = new(1, 1);
@@ -46,7 +46,7 @@ internal sealed class Connection : IAsyncDisposable
 
     public Connection(Stream input, Stream output, AcpClientOptions options)
     {
-        reader = new StreamReader(input, new UTF8Encoding(false, true), detectEncodingFromByteOrderMarks: false, leaveOpen: true);
+        reader = new IncomingFrames(input, options.MaxIncomingFrameBytes);
         this.output = output;
         this.options = options;
         Configurations = new(stop.Token);
@@ -58,13 +58,26 @@ internal sealed class Connection : IAsyncDisposable
         CancellationToken cancellationToken, Turn? turn = null, SessionSetup? setup = null, SessionRegistration? session = null)
     {
         Pending? call = null;
-        string? slot = setup == null ? session?.Id : setup.LoadingId ?? string.Empty;
+        string? slot = request is DeleteSessionRequest deletion ? deletion.SessionId :
+            setup == null ? session?.Id : setup.SessionId ?? string.Empty;
         bool sent = false;
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
             var args = JsonSerializer.SerializeToNode(request, requestType);
             TResponse response = default!;
+            // A new ID becomes known only on reply. Check it and register it atomically
+            // with respect to other callers reserving that ID, including for deletion.
+            void Open(string id, SessionStart initial, SessionConfigOption[]? config)
+            {
+                lock (gate)
+                {
+                    if (initial is NewSessionResponse && bySession.GetValueOrDefault(id) is { Reply.Task.IsCompleted: false })
+                        throw new InvalidDataException("Agent assigned an ACP session ID with a pending operation.");
+                    Configurations.Open(id, config, setup!);
+                }
+                options.OnEvent?.Invoke(new SessionOpened(id, initial) { ConfigOptions = setup!.Opened!.Options });
+            }
             // Apply the reply on the reader, before it can consume a newer notification.
             void Decode(JsonElement result)
             {
@@ -72,12 +85,16 @@ internal sealed class Connection : IAsyncDisposable
                 switch (response)
                 {
                     case NewSessionResponse created:
-                        Configurations.Open(created.SessionId, created.ConfigOptions, setup!);
-                        options.OnEvent?.Invoke(new SessionOpened(created.SessionId, created) { ConfigOptions = setup!.Opened!.Options });
+                        Open(created.SessionId, created, created.ConfigOptions);
                         break;
                     case LoadSessionResponse loaded when request is LoadSessionRequest load:
-                        Configurations.Open(load.SessionId, loaded.ConfigOptions, setup!);
-                        options.OnEvent?.Invoke(new SessionOpened(load.SessionId, loaded) { ConfigOptions = setup!.Opened!.Options });
+                        Open(load.SessionId, loaded, loaded.ConfigOptions);
+                        break;
+                    case ResumeSessionResponse resumed when request is ResumeSessionRequest resume:
+                        Open(resume.SessionId, resumed, resumed.ConfigOptions);
+                        break;
+                    case DeleteSessionResponse deleted when request is DeleteSessionRequest delete:
+                        options.OnEvent?.Invoke(new SessionDeleted(delete.SessionId, deleted));
                         break;
                     case ListSessionsResponse page:
                         options.OnEvent?.Invoke(new SessionsListed(page));
@@ -102,6 +119,8 @@ internal sealed class Connection : IAsyncDisposable
                 session?.EnsureOpen();
                 if (slot != null && bySession.ContainsKey(slot))
                     throw new InvalidOperationException("An overlapping request needs a different session ID.");
+                if (request is DeleteSessionRequest delete && Configurations.IsOpen(delete.SessionId))
+                    throw new InvalidOperationException("Close the session before deleting it.");
                 call = new Pending(++sequence, turn, Decode, setup);
                 pending.Add(call.Id, call);
                 if (slot != null)
@@ -161,9 +180,8 @@ internal sealed class Connection : IAsyncDisposable
     {
         try
         {
-            while (await reader.ReadLineAsync(stop.Token).ConfigureAwait(false) is { } line)
+            while (await reader.ReadAsync(stop.Token).ConfigureAwait(false) is { } frame)
             {
-                var frame = JsonElement.Parse(line, new JsonDocumentOptions { AllowDuplicateProperties = false });
                 if (frame.GetProperty("jsonrpc").GetString() != "2.0") throw new JsonException("Expected JSON-RPC 2.0.");
                 bool hasId = frame.TryGetProperty("id", out var id);
                 // Reverse requests have their own ID space: method takes precedence over id.
@@ -341,15 +359,17 @@ internal sealed class Connection : IAsyncDisposable
         var setup = call?.Setup;
         if (update.Update is ConfigOptionUpdate config)
             Configurations.Replace(update.SessionId, config.ConfigOptions, setup);
-        bool loading = setup?.LoadingId == update.SessionId;
+        bool reopening = setup?.SessionId == update.SessionId;
+        bool loading = reopening && !setup!.Resuming;
         var turn = call?.Turn;
         // Invalidate stale approval context before a callback can act on the new state.
         var tools = turn != null && options.RequestPermissionAsync != null ? turn.Tools : null;
-        if (!loading && turn == null && options.AgentTurnPermissions is { } adapter)
+        if (!reopening && turn == null && options.AgentTurnPermissions is { } adapter)
             tools = TrackAgentTurn(adapter, update);
         if (tools?.Observe(update.Update, args.GetProperty("update")) is { } changedId)
             permissions.Invalidate(update.SessionId, changedId);
-        var scope = loading ? UpdateScope.DuringLoad : turn != null ? UpdateScope.DuringPrompt : UpdateScope.OutsidePrompt;
+        var scope = loading ? UpdateScope.DuringLoad : reopening ? UpdateScope.DuringResume :
+            turn != null ? UpdateScope.DuringPrompt : UpdateScope.OutsidePrompt;
         options.OnEvent?.Invoke(new SessionUpdateReceived(update, scope));
         if (loading) setup!.OnReplay?.Invoke(update);
         options.OnSessionUpdate?.Invoke(update);
@@ -390,10 +410,6 @@ internal sealed class Connection : IAsyncDisposable
     {
         Close(new ObjectDisposedException(nameof(AcpClient)));
         try { await pump.ConfigureAwait(false); }
-        finally
-        {
-            reader.Dispose();
-            await permissions.DisposeAsync().ConfigureAwait(false);
-        }
+        finally { await permissions.DisposeAsync().ConfigureAwait(false); }
     }
 }

@@ -5,7 +5,7 @@ using Acp.Protocol;
 namespace Acp;
 
 /// <summary>The original setup reply. Only session/new returns the session ID on the wire.</summary>
-public union SessionStart(NewSessionResponse, LoadSessionResponse);
+public union SessionStart(NewSessionResponse, LoadSessionResponse, ResumeSessionResponse);
 
 /// <summary>Zero or more notifications, then exactly one prompt response on success.</summary>
 public union PromptEvent(SessionNotification, PromptResponse);

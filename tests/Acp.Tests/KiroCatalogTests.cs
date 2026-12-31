@@ -44,6 +44,25 @@ public class KiroCatalogTests
     }
 
     [Test]
+    public async Task Resume_also_waits_for_the_picker_before_confirming_a_saved_pair()
+    {
+        await using var peer = new ScriptedAgent();
+        var connecting = AcpClient.ConnectAsync(peer.Input, peer.Output, cancellationToken: peer.Deadline);
+        await peer.ReplyAsync(await peer.ReceiveAsync("initialize"),
+            """{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}""");
+        await using var client = await connecting;
+        var resuming = client.ResumeSessionAsync("s", Environment.CurrentDirectory, peer.Deadline);
+        await peer.ReplyAsync(await peer.ReceiveAsync("session/resume"),
+            $$"""{"configOptions":{{SavedPair.ReplaceLineEndings("")}}}""");
+        var session = await resuming;
+        var confirmation = session.ConfirmKiroModelAsync("atlas", "high", peer.Deadline);
+        await Assert.That(confirmation.IsCompleted).IsFalse();
+        await peer.AnnounceAsync("s", FullPair.ReplaceLineEndings(""));
+        await Assert.That((await confirmation).Confirmed.CurrentEffort).IsEqualTo("high");
+        await peer.OpenAsync(client, "fence");
+    }
+
+    [Test]
     public async Task Confirmation_of_a_loaded_selection_neither_rewrites_settings_nor_accepts_an_unoffered_effort()
     {
         await using var peer = new ScriptedAgent();

@@ -129,6 +129,31 @@ public sealed record LoadSessionResponse : AcpObject
     [JsonPropertyName("configOptions")] public SessionConfigOption[]? ConfigOptions { get; init; }
 }
 
+public sealed record ResumeSessionRequest : AcpObject
+{
+    [JsonPropertyName("sessionId")] public required string SessionId { get; init; }
+    [JsonPropertyName("cwd")] public required string Cwd { get; init; }
+    [JsonPropertyName("additionalDirectories")] public string[]? AdditionalDirectories { get; init; }
+    [JsonPropertyName("mcpServers")] public JsonElement[]? McpServers { get; init; }
+    [JsonPropertyName("systemPrompt")] public JsonElement? SystemPrompt { get; init; }
+    [JsonPropertyName("configOptions")] public JsonElement[]? ConfigOptions { get; init; }
+}
+
+public sealed record ResumeSessionResponse : AcpObject
+{
+    [JsonPropertyName("modes")] public JsonElement? Modes { get; init; }
+    [JsonPropertyName("configOptions")] public SessionConfigOption[]? ConfigOptions { get; init; }
+}
+
+public sealed record DeleteSessionRequest : AcpObject
+{
+    [JsonPropertyName("sessionId")] public required string SessionId { get; init; }
+}
+
+public sealed record DeleteSessionResponse : AcpObject
+{
+}
+
 public sealed record ListSessionsRequest : AcpObject
 {
     [JsonPropertyName("cwd")] public string? Cwd { get; init; }
@@ -589,6 +614,8 @@ internal sealed class SessionConfigOptionConverter() : TaggedConverter<SessionCo
 [JsonSerializable(typeof(ConfigOptionUpdate))]
 [JsonSerializable(typeof(ContentBlock))]
 [JsonSerializable(typeof(CurrentModeUpdate))]
+[JsonSerializable(typeof(DeleteSessionRequest))]
+[JsonSerializable(typeof(DeleteSessionResponse))]
 [JsonSerializable(typeof(EmbeddedResource))]
 [JsonSerializable(typeof(ImageContent))]
 [JsonSerializable(typeof(Implementation))]
@@ -611,6 +638,8 @@ internal sealed class SessionConfigOptionConverter() : TaggedConverter<SessionCo
 [JsonSerializable(typeof(RequestPermissionRequest))]
 [JsonSerializable(typeof(RequestPermissionResponse))]
 [JsonSerializable(typeof(ResourceLink))]
+[JsonSerializable(typeof(ResumeSessionRequest))]
+[JsonSerializable(typeof(ResumeSessionResponse))]
 [JsonSerializable(typeof(SelectedPermissionOutcome))]
 [JsonSerializable(typeof(SessionConfigBoolean))]
 [JsonSerializable(typeof(SessionConfigOption))]

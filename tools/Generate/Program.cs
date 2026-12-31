@@ -11,6 +11,7 @@ string[] records = [
     "InitializeRequest", "InitializeResponse", "AgentCapabilities", "ClientCapabilities", "Implementation",
     "ClientSessionCapabilities", "SessionConfigOptionsCapabilities", "BooleanConfigOptionCapabilities",
     "NewSessionRequest", "NewSessionResponse", "LoadSessionRequest", "LoadSessionResponse",
+    "ResumeSessionRequest", "ResumeSessionResponse", "DeleteSessionRequest", "DeleteSessionResponse",
     "ListSessionsRequest", "ListSessionsResponse", "SessionInfo", "CloseSessionRequest", "CloseSessionResponse",
     "PromptRequest", "PromptResponse", "CancelNotification",
     "SessionNotification", "ToolCallUpdate", "ToolCallLocation", "RequestPermissionRequest",
