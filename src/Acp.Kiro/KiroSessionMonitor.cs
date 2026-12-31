@@ -38,6 +38,7 @@ public sealed class KiroSessionMonitor(Action<KiroActivity> report)
                 break;
             case ExtensionNotification extension: ObserveExtension(extension.Method, extension.Params); break;
             case PromptReplied reply: emit(reply); break;
+            case SessionForked forked: emit(forked); break;
             case SessionClosed closed:
                 LoseTurns(closed.SessionId);
                 conductor.Forget(closed.SessionId);
@@ -117,6 +118,30 @@ public sealed class KiroSessionMonitor(Action<KiroActivity> report)
             case "checkpoint_restore_availability":
                 var availability = info.Field("availability");
                 emit(new KiroCheckpointRestoreAvailability(session, availability.Flag("allowed"), availability.Text("reason")));
+                break;
+            case "queued" when Identifier(info, "activeSessionId") is string activeSession:
+                emit(new KiroSessionQueued(session, activeSession));
+                break;
+            case "hook_update" when info.Field("hook") is { ValueKind: JsonValueKind.Object } hook:
+                emit(new KiroHookUpdate(session, hook) { AgentSubtaskId = Identifier(info, "agentSubtaskId") });
+                break;
+            case "session_index_update" when Identifier(info, "phase") is string phase:
+                emit(new KiroSessionIndexUpdate(session, phase, Count(info.Field("indexed")), Count(info.Field("total"))));
+                break;
+            case "network_configuration" when info.Field("networkConfiguration") is { ValueKind: JsonValueKind.Object } network:
+                emit(new KiroNetworkConfiguration(session, network));
+                break;
+            case "repositories_update" when KiroRepositoriesUpdate.Parse(session, info.Field("repositories")) is { } repositories:
+                emit(repositories);
+                break;
+            case "suggested_prompts" when Identifiers(info.Field("prompts")) is { } prompts:
+                emit(new KiroSuggestedPrompts(session, prompts));
+                break;
+            case "turn_timing" when KiroTurnTiming.Parse(session, info) is { } timing:
+                emit(timing);
+                break;
+            case "steering_inclusion" when Identifiers(info.Field("steeringDocuments")) is { } documents:
+                emit(new KiroSteeringInclusion(session, documents, Identifier(info, "agentSubtaskId")));
                 break;
             case "steering_queued" when Identifier(info, "messageId") is string queued:
                 steering.Queued(session, queued);

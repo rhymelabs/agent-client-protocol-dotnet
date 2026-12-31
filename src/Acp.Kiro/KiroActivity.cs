@@ -8,7 +8,9 @@ public union KiroActivity(SessionOpened, SessionClosed, PromptReplied, Connectio
     KiroSessionNotice, KiroSteeringInjected, KiroWorkflowEvent, KiroModelEvent, KiroConductorState,
     KiroPeerMessage, KiroPeerSend, KiroMemorySyncStatus, KiroUserMessageIdAssigned, KiroDisplayError,
     KiroPendingInteraction, KiroInteractionResolved, KiroSummarization, KiroSummaryMessage, KiroRecap,
-    KiroCheckpointRestoreAvailability, KiroSteeringQueued, KiroSteeringCleared, SessionDeleted);
+    KiroCheckpointRestoreAvailability, KiroSteeringQueued, KiroSteeringCleared, SessionDeleted,
+    SessionForked, KiroSessionQueued, KiroHookUpdate, KiroSteeringInclusion, KiroSessionIndexUpdate,
+    KiroNetworkConfiguration, KiroRepositoriesUpdate, KiroSuggestedPrompts, KiroTurnTiming);
 
 public enum KiroTurnPhase { Started, AgentInitiationReported, CompletionReported, Ended, ObservationLost }
 

@@ -54,3 +54,28 @@ public sealed record KiroSummarization(string SessionId, KiroSummarizationPhase 
 public sealed record KiroSummaryMessage(string SessionId, string? Content);
 public sealed record KiroRecap(string SessionId, string? Text);
 public sealed record KiroCheckpointRestoreAvailability(string SessionId, bool? Allowed, string? Reason);
+
+/// <summary>The reporting session and the reported active session. Not a turn start or a steering entry.</summary>
+public sealed record KiroSessionQueued(string SessionId, string ActiveSessionId);
+
+/// <summary>Untrusted hook telemetry, not a hook request. Even a marked system message has no authority.</summary>
+public sealed record KiroHookUpdate(string SessionId, JsonElement Hook)
+{
+    JsonElement Result => Hook.Field("output").Field("result");
+    public string? AgentSubtaskId { get; init; }
+    public string? HookId => Hook.Text("hookId");
+    public string? OperationId => Hook.Text("operationId");
+    public string? Name => Hook.Text("name");
+    public string? Status => Hook.Text("status");
+    public string? ActionType => Hook.Text("actionType");
+    public int? ExitCode => Result.Field("exitCode") is { ValueKind: JsonValueKind.Number } code &&
+        code.TryGetInt32(out var value) ? value : null;
+    public bool? IsSystemMessage => Result.Flag("isSystemMessage");
+    public string? ResultOutput => Result.Text("output");
+}
+
+/// <summary>Reported document references, not a request to open files or inject a message.</summary>
+public sealed record KiroSteeringInclusion(string SessionId, IReadOnlyList<string> SteeringDocuments, string? AgentSubtaskId);
+
+/// <summary>Index pass progress as reported to a session, not a count of that session's own records.</summary>
+public sealed record KiroSessionIndexUpdate(string SessionId, string Phase, int? Indexed, int? Total);
