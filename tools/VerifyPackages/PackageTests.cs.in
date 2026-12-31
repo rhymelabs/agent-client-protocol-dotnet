@@ -20,22 +20,22 @@ public class PackageTests
     [Test]
     public async Task Loaded_assemblies_match_the_packed_dependency_chain()
     {
-        await Check(typeof(AcpJson).Assembly, "Acp.Protocol", null);
-        await Check(typeof(AcpClient).Assembly, "Acp", "Acp.Protocol");
-        await Check(typeof(KiroSessionMonitor).Assembly, "Acp.Kiro", "Acp");
+        await Check(typeof(AcpJson).Assembly, "Acp.Protocol", "RhymeLabs.Acp.Protocol", null);
+        await Check(typeof(AcpClient).Assembly, "Acp", "RhymeLabs.Acp", "RhymeLabs.Acp.Protocol");
+        await Check(typeof(KiroSessionMonitor).Assembly, "Acp.Kiro", "RhymeLabs.Acp.Kiro", "RhymeLabs.Acp");
     }
 
-    static async Task Check(Assembly assembly, string id, string? dependency)
+    static async Task Check(Assembly assembly, string name, string id, string? dependency)
     {
         using var package = Open(id);
         CheckManifest(package, id, Version, dependency);
-        await Assert.That(assembly.GetName().Name).IsEqualTo(id);
+        await Assert.That(assembly.GetName().Name).IsEqualTo(name);
         await Assert.That(VersionOf(assembly)).IsEqualTo(Version);
-        using var packed = package.GetEntry($"lib/net11.0/{id}.dll")?.Open()
-            ?? throw new InvalidDataException($"Missing {id}.dll in the package.");
+        using var packed = package.GetEntry($"lib/net11.0/{name}.dll")?.Open()
+            ?? throw new InvalidDataException($"Missing {name}.dll in the package.");
         using var loaded = File.OpenRead(assembly.Location);
         if (!SHA256.HashData(loaded).SequenceEqual(SHA256.HashData(packed)))
-            throw new InvalidDataException($"Loaded {id}.dll does not match the package.");
+            throw new InvalidDataException($"Loaded {name}.dll does not match the package.");
     }
 
     static void CheckManifest(ZipArchive package, string id, string version, string? dependency)
@@ -56,8 +56,8 @@ public class PackageTests
     [Test]
     public async Task Incorrect_package_version_is_rejected_even_with_the_right_name_and_dependencies()
     {
-        using var package = Open("Acp.Protocol");
-        await Assert.That(() => CheckManifest(package, "Acp.Protocol", Version + ".wrong", null)).Throws<InvalidDataException>();
+        using var package = Open("RhymeLabs.Acp.Protocol");
+        await Assert.That(() => CheckManifest(package, "RhymeLabs.Acp.Protocol", Version + ".wrong", null)).Throws<InvalidDataException>();
     }
 
     [Test]

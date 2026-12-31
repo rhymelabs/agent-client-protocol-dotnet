@@ -1,10 +1,10 @@
 # Agent Client Protocol for .NET
 
-An independent, early-stage C# 15 client for [ACP](https://agentclientprotocol.com/protocol/v1/overview). Targets .NET 11. Not an official ACP SDK. Package names are local working names; no NuGet packages have been published.
+An independent, early-stage C# 15 client for [ACP](https://agentclientprotocol.com/protocol/v1/overview). Targets .NET 11. Not an official ACP SDK. NuGet package IDs use the `RhymeLabs.` prefix; assembly names and C# namespaces still start with `Acp`.
 
-- **Acp.Protocol** — contracts generated from a pinned subset of the upstream v1 schema, with source-generated `System.Text.Json` metadata.
-- **Acp** — a client over two streams. List, create, fork, load, resume, close and delete sessions where supported, stream concurrent prompts in different sessions, change configuration, handle permissions and observe notifications. No runtime dependencies outside `Acp.Protocol` and .NET.
-- **Acp.Kiro** — optional Kiro CLI V3 extensions for model selection, permissions, routing, [turn monitoring and usage](#observe-kiro-between-prompts), [session relationships, peer messages and Conductor](#coordinate-kiro-sessions). References `Acp`; no additional runtime dependencies.
+- **RhymeLabs.Acp.Protocol** — contracts generated from a pinned subset of the upstream v1 schema, with source-generated `System.Text.Json` metadata.
+- **RhymeLabs.Acp** — a client over two streams. List, create, fork, load, resume, close and delete sessions where supported, stream concurrent prompts in different sessions, change configuration, handle permissions and observe notifications. No runtime dependencies outside `RhymeLabs.Acp.Protocol` and .NET.
+- **RhymeLabs.Acp.Kiro** — optional Kiro CLI V3 extensions for model selection, permissions, routing, [turn monitoring and usage](#observe-kiro-between-prompts), [session relationships, peer messages and Conductor](#coordinate-kiro-sessions). References `RhymeLabs.Acp`; no additional runtime dependencies.
 
 ## Try it offline
 
@@ -16,7 +16,7 @@ dotnet run --project tools/Generate -- --check
 dotnet pack Acp.slnx -c Release -o artifacts/packages
 ```
 
-After the ordinary restore, `dotnet run --project tools/VerifyPackages` [verifies the three local packages offline](docs/verify-packages.md) with a fresh feed, cache and consumer.
+After the ordinary restore, `dotnet run --project tools/VerifyPackages` [verifies the three local packages offline](docs/verify-packages.md) with a fresh feed, cache and consumer. The [NuGet Trusted Publishing workflow](docs/publishing.md) runs this verifier and publishes its output without repacking.
 
 The default TUnit suite uses a scripted peer over byte streams. It sends hand-written JSON, not the SDK's own serialized replies. No agent, Rust toolchain, authentication, or model calls are required. Package restore may use the network.
 
@@ -101,7 +101,7 @@ The callback runs on the reader, in wire order, for updates matching that ID dur
 kiro-cli acp --agent-engine=v3 --workspace-trust=untrusted
 ```
 
-Reference `Acp.Kiro` and import `Acp.Kiro` alongside `Acp` and `Acp.Protocol`. These extensions use the same session and permission callback as the generic client. Discovery and configuration do not send prompts.
+Reference `RhymeLabs.Acp.Kiro` and import `Acp.Kiro` alongside `Acp` and `Acp.Protocol`. These extensions use the same session and permission callback as the generic client. Discovery and configuration do not send prompts.
 
 ```csharp
 using Acp;

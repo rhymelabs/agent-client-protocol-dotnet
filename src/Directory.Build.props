@@ -2,6 +2,9 @@
   <Import Project="../Directory.Build.props" />
   <PropertyGroup>
     <IsPackable>true</IsPackable>
+    <PackageId>RhymeLabs.$(MSBuildProjectName)</PackageId>
+    <RepositoryUrl>https://github.com/dwalleck/agent-client-protocol-dotnet</RepositoryUrl>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <Authors>Agent Client Protocol for .NET contributors</Authors>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
