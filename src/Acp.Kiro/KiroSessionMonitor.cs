@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Acp.Protocol;
+using static Acp.Kiro.KiroInteractionFields;
 
 namespace Acp.Kiro;
 
@@ -11,6 +12,7 @@ public sealed class KiroSessionMonitor(Action<KiroActivity> report)
     readonly Dictionary<(string Session, string Turn), KiroTurn> active = [];
     readonly KiroConductor conductor = new(report);
     readonly KiroPeerMessages peers = new(report);
+    readonly KiroSteering steering = new();
 
     public KiroConductorState GetConductorState(string sessionId) => conductor.Get(sessionId);
 
@@ -41,6 +43,11 @@ public sealed class KiroSessionMonitor(Action<KiroActivity> report)
                 conductor.Forget(closed.SessionId);
                 emit(closed);
                 break;
+            case SessionDeleted deleted:
+                LoseTurns(deleted.SessionId);
+                conductor.Forget(deleted.SessionId);
+                emit(deleted);
+                break;
             case ConnectionEnded ended:
                 LoseTurns(null);
                 conductor.Clear();
@@ -54,7 +61,9 @@ public sealed class KiroSessionMonitor(Action<KiroActivity> report)
         var session = notification.SessionId;
         var info = KiroMetadata.From(notification.Update.Value as AcpObject);
         if (string.IsNullOrWhiteSpace(session) || info.Flag("replay") == true) return;
-        if (notification.Update is ConfigOptionUpdate config) conductor.Catalog(session, config.ConfigOptions);
+        // A resume can fail after an early catalog. SessionOpened publishes the effective snapshot on success.
+        if (scope != UpdateScope.DuringResume && notification.Update is ConfigOptionUpdate config)
+            conductor.Catalog(session, config.ConfigOptions);
         if (notification.Update is ToolCall or ToolCallUpdateNotification) peers.ObserveTool(session, notification.Update, info);
         if (notification.Update is UserMessageChunk && KiroPeerMessage.FromTranscript(notification) is { } peer)
             peers.Receive(peer);
@@ -109,13 +118,30 @@ public sealed class KiroSessionMonitor(Action<KiroActivity> report)
                 var availability = info.Field("availability");
                 emit(new KiroCheckpointRestoreAvailability(session, availability.Flag("allowed"), availability.Text("reason")));
                 break;
+            case "steering_queued" when Identifier(info, "messageId") is string queued:
+                steering.Queued(session, queued);
+                emit(new KiroSteeringQueued(session, queued, info.Text("content")));
+                break;
+            case "steering_cleared" when Identifiers(info.Field("messageIds")) is { } cleared:
+                emit(steering.Cleared(session, cleared));
+                break;
             case "steering_injected":
                 var notice = info.Field("notification");
-                emit(new KiroSteeringInjected(session, info.Text("messageId"), notice.Text("notifyId"),
-                    notice.Text("sender"), notice.Text("callerSessionId")));
-                if (notice.Text("sender") == "peer")
-                    peers.Receive(new(session, notice.Text("callerSessionId"), notice.Text("notifyId"),
-                        notice.Text("status") ?? info.Text("notificationSeverity"), info.Text("content"), KiroPeerMessageSource.Steering));
+                var messageId = Identifier(info, "messageId");
+                var injected = new KiroSteeringInjected(session, messageId, notice.Text("notifyId"),
+                    notice.Text("sender"), notice.Text("callerSessionId"))
+                {
+                    Content = info.Text("content"),
+                    NotificationSeverity = info.Text("notificationSeverity"),
+                    NotificationKind = notice.Text("kind"),
+                    NotificationStatus = notice.Text("status"),
+                    BufferOnly = notice.Flag("bufferOnly"),
+                    MatchedQueue = steering.Injected(session, messageId)
+                };
+                emit(injected);
+                if (injected.Sender == "peer")
+                    peers.Receive(new(session, injected.CallerSessionId, injected.NotifyId,
+                        injected.NotificationStatus ?? injected.NotificationSeverity, injected.Content, KiroPeerMessageSource.Steering));
                 break;
             case "focus_update":
                 var activity = info.Field("activity");
@@ -186,6 +212,7 @@ public sealed class KiroSessionMonitor(Action<KiroActivity> report)
     void LoseTurns(string? session)
     {
         peers.Lose(session);
+        steering.Forget(session);
         foreach (var (key, turn) in active)
         {
             if (session != null && key.Session != session) continue;
@@ -232,15 +259,9 @@ public sealed class KiroSessionMonitor(Action<KiroActivity> report)
         }
     }
 
-    static string? Identifier(JsonElement data, string field) =>
-        data.Text(field) is { } id && !string.IsNullOrWhiteSpace(id) ? id : null;
-
     static DateTimeOffset? Timestamp(JsonElement info) => info.Field("timestamp") is { ValueKind: JsonValueKind.String } value
         && value.TryGetDateTimeOffset(out var time) ? time : null;
 
     static bool? Boolean(JsonElement value) => value.ValueKind is JsonValueKind.True or JsonValueKind.False
         ? value.GetBoolean() : null;
-
-    static int? Count(JsonElement value) => value.ValueKind == JsonValueKind.Number &&
-        value.TryGetInt32(out var n) && n >= 0 ? n : null;
 }

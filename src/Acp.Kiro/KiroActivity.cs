@@ -8,7 +8,7 @@ public union KiroActivity(SessionOpened, SessionClosed, PromptReplied, Connectio
     KiroSessionNotice, KiroSteeringInjected, KiroWorkflowEvent, KiroModelEvent, KiroConductorState,
     KiroPeerMessage, KiroPeerSend, KiroMemorySyncStatus, KiroUserMessageIdAssigned, KiroDisplayError,
     KiroPendingInteraction, KiroInteractionResolved, KiroSummarization, KiroSummaryMessage, KiroRecap,
-    KiroCheckpointRestoreAvailability);
+    KiroCheckpointRestoreAvailability, KiroSteeringQueued, KiroSteeringCleared, SessionDeleted);
 
 public enum KiroTurnPhase { Started, AgentInitiationReported, CompletionReported, Ended, ObservationLost }
 
@@ -46,9 +46,31 @@ public sealed record KiroSessionRemoved(string SessionId);
 public sealed record KiroSessionNotice(string SessionId, string? CallerSessionId, string Sender,
     string? Severity, string Message, string? NotifyId, string? WorkflowId, string? NodeId, int? DeliveryCount);
 
+/// <summary>Reported queue entry. Content is untrusted and has not necessarily been injected.</summary>
+public sealed record KiroSteeringQueued(string SessionId, string MessageId, string? Content);
+
 /// <summary>Steering into an existing turn. A matching notice is not a second delivery.</summary>
 public sealed record KiroSteeringInjected(string SessionId, string? MessageId, string? NotifyId,
-    string? Sender, string? CallerSessionId);
+    string? Sender, string? CallerSessionId)
+{
+    /// <summary>Injection text as reported, not a copy of the queue entry or the notice body.</summary>
+    public string? Content { get; init; }
+    public string? NotificationSeverity { get; init; }
+    public string? NotificationKind { get; init; }
+    public string? NotificationStatus { get; init; }
+    public bool? BufferOnly { get; init; }
+    /// <summary>True only on a transition from an observed queue entry for this session and message ID.</summary>
+    public bool MatchedQueue { get; init; }
+}
+
+/// <summary>Explicitly removed IDs. Clearing can follow injection and does not imply cancellation.</summary>
+public sealed record KiroSteeringCleared(string SessionId, IReadOnlyList<string> MessageIds)
+{
+    /// <summary>IDs last seen queued, without an observed injection.</summary>
+    public IReadOnlyList<string> MatchedQueuedMessageIds { get; init; } = [];
+    /// <summary>IDs last seen injected, including notifications that had no observed queue entry.</summary>
+    public IReadOnlyList<string> MatchedInjectedMessageIds { get; init; } = [];
+}
 
 /// <summary>Workflow progress names the parent, not necessarily an executing session.</summary>
 public sealed record KiroWorkflowEvent(string ParentSessionId, string WorkflowId, string Method,
