@@ -79,7 +79,7 @@ static string CreateConsumer(string directory, string version)
         new XElement("PackageReference", new XAttribute("Include", "Acp.Kiro"), new XAttribute("Version", $"[{version}]")),
         new XElement("Compile", new XAttribute("Include", Path.GetFullPath("tests/Acp.Tests/*.cs"))),
         new XElement("Compile", new XAttribute("Include", Path.GetFullPath("tests/Kiro.Coordination.Tests/*.cs")),
-            new XAttribute("Exclude", Path.GetFullPath("tests/Kiro.Coordination.Tests/LiveCoordination.cs")))));
+            new XAttribute("Exclude", Path.GetFullPath("tests/Kiro.Coordination.Tests/Live*.cs")))));
     var path = Path.Combine(directory, "Consumer.csproj");
     project.Save(path);
     return path;

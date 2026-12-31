@@ -60,20 +60,30 @@ public class LiveCoordination
         finally { root.Delete(recursive: true); }
     }
 
-    static async Task<T> WithClient<T>(Trial trial, string home, bool trusted, Func<AcpClient, Task<T>> body)
+    static Task<T> WithClient<T>(Trial trial, string home, bool trusted, Func<AcpClient, Task<T>> body) =>
+        WithCli(trial.Workspace, home, trusted, trial.Options(), trial.Token, client =>
+        {
+            Require(client.Agent.AgentCapabilities is { LoadSession: true, SessionCapabilities: { } caps } &&
+                caps.TryGetProperty("list", out _) && caps.TryGetProperty("close", out _) &&
+                client.Agent.GetKiroCapabilities().ExtensionMethods.Contains("_kiro/session/recordRelationship"),
+                "missing session capabilities");
+            return body(client);
+        });
+
+    internal static async Task<T> WithCli<T>(string directory, string home, bool trusted, AcpClientOptions options,
+        CancellationToken ct, Func<AcpClient, Task<T>> body)
     {
-        var workspace = new DirectoryInfo(trial.Workspace);
+        var workspace = new DirectoryInfo(directory);
         Require(workspace.LinkTarget == null && !workspace.EnumerateFileSystemInfos().Any(), "expected empty scratch workspace");
         var start = new ProcessStartInfo("kiro-cli")
         {
             ArgumentList = { "acp", "--agent-engine=v3", "--auth-method=cli",
                 trusted ? "--workspace-trust=trusted" : "--workspace-trust=untrusted" },
-            WorkingDirectory = trial.Workspace, UseShellExecute = false,
+            WorkingDirectory = directory, UseShellExecute = false,
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
         };
         start.Environment["KIRO_HOME"] = home;
         start.Environment.Remove("KIRO_LIVE_COORDINATION");
-        var ct = trial.Token;
         ct.ThrowIfCancellationRequested();
         using var process = Process.Start(start) ?? throw new CheckFailed("CLI launch failed");
         var drain = process.StandardError.BaseStream.CopyToAsync(Stream.Null);
@@ -86,11 +96,7 @@ public class LiveCoordination
         try
         {
             await using var client = await AcpClient.ConnectAsync(process.StandardOutput.BaseStream,
-                process.StandardInput.BaseStream, trial.Options(), ct);
-            Require(client.Agent.AgentCapabilities is { LoadSession: true, SessionCapabilities: { } caps } &&
-                caps.TryGetProperty("list", out _) && caps.TryGetProperty("close", out _) &&
-                client.Agent.GetKiroCapabilities().ExtensionMethods.Contains("_kiro/session/recordRelationship"),
-                "missing session capabilities");
+                process.StandardInput.BaseStream, options, ct);
             return await body(client);
         }
         finally
