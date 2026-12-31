@@ -125,7 +125,8 @@ public class WorkflowSetupTests
             Loaded.Replace("stepSessions", "steps"), Loaded.Replace("[]", "[" + Step + ",{}]"),
             Loaded.Replace("[]", "[" + Step.Replace("worker", " ") + "]"),
             Loaded.Replace("[]", "[" + Step.Replace("\"root\",\"n\"", "\"other\"") + "]"),
-            Loaded.Replace("[]", "[" + Step.Replace("\"extra\"", "\"workflowId\"") + "]")
+            Loaded.Replace("[]", "[" + Step.Replace("\"extra\"", "\"workflowId\"") + "]"),
+            Loaded.Replace("[]", "[" + Step.Replace("\"extra\":2", "\"parentSessionId\":\"foreign\"") + "]")
         })
         {
             var loading = client.LoadKiroWorkflowAsync("w", peer.Deadline);

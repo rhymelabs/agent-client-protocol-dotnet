@@ -123,6 +123,25 @@ public class KiroPeerMessageTests
     }
 
     [Test]
+    public async Task Duplicate_notices_do_not_refresh_the_oldest_of_1024_recipient_keys()
+    {
+        var received = new List<string?>();
+        var monitor = new KiroSessionMonitor(item => { if (item is KiroPeerMessage message) received.Add(message.NotifyId); });
+        void Notify(int id) => monitor.Observe(new ExtensionNotification("_kiro/session/notify",
+            JsonElement.Parse(Notice.Replace("\"n\"", $"\"{id}\"")).GetProperty("params")));
+
+        for (int id = 0; id < 1024; id++) Notify(id);
+        Notify(0);
+        await Assert.That(received.SequenceEqual(Enumerable.Range(0, 1024).Select(id => id.ToString()))).IsTrue();
+        Notify(1024); // Only 0 should have been evicted.
+        Notify(1);
+        Notify(1024);
+        Notify(0);
+        Notify(0);
+        await Assert.That(received.Skip(1024).ToArray() is ["1024", "0"]).IsTrue();
+    }
+
+    [Test]
     public async Task Per_target_outcomes_are_matched_by_id_not_position_and_orphans_remain_unknown()
     {
         await using var peer = new ScriptedAgent();

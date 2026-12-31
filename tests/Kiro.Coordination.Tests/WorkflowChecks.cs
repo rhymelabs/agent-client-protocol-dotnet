@@ -27,16 +27,16 @@ internal static class WorkflowChecks
         var worker = inspection.Root.Children![0].WorkerSessionId;
         Require(worker != parent && reports.All(r => r.WorkflowId == workflow && r.ParentSessionId == parent),
             "mismatched workflow scope");
-        // A step can be reported before the worker ID is available. Reject a second, conflicting binding.
-        var starts = reports.OfType<KiroWorkflowNodeStarted>().ToArray();
-        Require(starts.Any(s => s.WorkerSessionId == worker) && starts.All(s =>
-            s is { NodeId: Step, Type: "step", AgentName: null or Agent } &&
-            (s.WorkerSessionId == null || s.WorkerSessionId == worker)), "missing or conflicting worker");
-        Require(reports.OfType<KiroWorkflowRunStarted>().ToArray() is [{ WorkflowName: Recipe }] &&
-            reports.OfType<KiroWorkflowRunCompleted>().ToArray() is [{ Status: "completed" }] &&
-            reports.OfType<KiroWorkflowNodeCompleted>().ToArray() is [{ NodeId: Step, Status: "completed" } node] &&
-            node.Fields.TryGetProperty("capturedOutput", out var output) && Matches(output, marker),
-            "missing or mismatched workflow events");
+        // This fixture has a single step, no loops, pauses or retries. An initial start can lack a worker ID.
+        if (reports is not [KiroWorkflowRunStarted { WorkflowName: Recipe }, .. var starts,
+            KiroWorkflowNodeCompleted { NodeId: Step, Status: "completed" } node,
+            KiroWorkflowRunCompleted { Status: "completed" }])
+            throw new CheckFailed("missing or out-of-order workflow events");
+        Require(starts.OfType<KiroWorkflowNodeStarted>().Any(s => s.WorkerSessionId == worker) &&
+            starts.All(s => s is KiroWorkflowNodeStarted { NodeId: Step, Type: "step", AgentName: null or Agent } step &&
+                (step.WorkerSessionId == null || step.WorkerSessionId == worker)), "missing or conflicting worker");
+        Require(node.Fields.TryGetProperty("capturedOutput", out var output) && Matches(output, marker),
+            "missing or mismatched node output");
         Require(inspection.State.Fields.TryGetProperty("capturedOutputs", out var outputs) &&
             outputs.ValueKind == JsonValueKind.Object && outputs.TryGetProperty(Step, out var saved) && Matches(saved, marker),
             "missing or mismatched captured output");
@@ -72,6 +72,7 @@ public class WorkflowControls
         var done = new KiroWorkflowNodeCompleted("p", "w", "echo", "completed", JsonElement.Parse("""{"capturedOutput":"ok"}"""));
         var end = new KiroWorkflowRunCompleted("p", "w", "completed", default);
         void Check(params KiroWorkflowLifecycle[] reports) => WorkflowChecks.Completed("p", "w", "ok", inspect, reports);
+        Check(start, worker, done, end);
         Check(start, worker with { Fields = JsonElement.Parse("{}") }, worker, done, end);
         var conflict = worker with { Fields = JsonElement.Parse("""{"sessionId":"other"}""") };
         await Assert.That(() => Check(start, worker, conflict, done, end)).Throws<CheckFailed>();
@@ -80,7 +81,15 @@ public class WorkflowControls
         await Assert.That(() => Check(start, conflict, done, end)).Throws<CheckFailed>();
         await Assert.That(() => WorkflowChecks.Completed("p", "w", "other", inspect, [start, worker, done, end])).Throws<CheckFailed>();
         await Assert.That(() => Check(start, worker, done, end with { ParentSessionId = "foreign" })).Throws<CheckFailed>();
+        await Assert.That(() => Check(start, worker, done with { WorkflowId = "other" }, end)).Throws<CheckFailed>();
         await Assert.That(() => Check(start, worker, done, end with { Status = "paused" })).Throws<CheckFailed>();
         await Assert.That(() => Check(start, worker, done, end, end)).Throws<CheckFailed>();
+        await Assert.That(() => Check(start, worker, done, end, end with { Status = "failed" })).Throws<CheckFailed>();
+        await Assert.That(() => Check(worker, start, done, end)).Throws<CheckFailed>();
+        await Assert.That(() => Check(start, done, worker, end)).Throws<CheckFailed>();
+        await Assert.That(() => Check(start, worker, end, done)).Throws<CheckFailed>();
+        await Assert.That(() => Check(start, worker, done with { Status = "failed" }, end)).Throws<CheckFailed>();
+        var stale = inspect with { State = state with { Fields = JsonElement.Parse("""{"capturedOutputs":{"echo":"old"}}""") } };
+        await Assert.That(() => WorkflowChecks.Completed("p", "w", "ok", stale, [start, worker, done, end])).Throws<CheckFailed>();
     }
 }

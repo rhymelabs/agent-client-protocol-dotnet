@@ -54,7 +54,7 @@ public class LiveSteering
             var agent = Path.Combine(home.CreateSubdirectory("agents").FullName, Agent + ".json");
             File.WriteAllText(agent, Definition);
             Log("BEGIN untrusted scratch; no approval handlers");
-            await LiveCoordination.WithCli(workspace.FullName, home.FullName, false, options, ct, async client =>
+            var messageId = await LiveCoordination.WithCli(workspace.FullName, home.FullName, false, options, ct, async client =>
             {
                 Require(client.Agent.AgentCapabilities is { LoadSession: true, SessionCapabilities: { } caps } &&
                     caps.TryGetProperty("fork", out var capability) && capability.ValueKind == System.Text.Json.JsonValueKind.Object,
@@ -97,11 +97,7 @@ public class LiveSteering
                 foreach (var item in replies)
                     if (item is SessionNotification { Update: AgentMessageChunk { Content: TextContent text } }) output.Append(text.Text);
                 Require(output.ToString().Trim() == marker, "missing marker in response");
-                SingleTurn(observations.ToArray(), source, UpdateScope.DuringPrompt);
-                var queueReport = observations.OfType<KiroSteeringQueued>().Any(q => q.SessionId == source && q.MessageId == message);
-                var clearReport = observations.OfType<KiroSteeringCleared>().Any(c => c.SessionId == source && c.MatchedQueuedMessageIds.Contains(message!));
-                var injected = observations.OfType<KiroSteeringInjected>().Any(i => i.SessionId == source && i.MessageId == message);
-                Log($"PASS matched prompt and marker; queue report={queueReport}; clear report={clearReport}; injection={injected}");
+                Log("PASS matched prompt and marker");
                 var fork = await session.ForkAsync(workspace.FullName, ct);
                 Require(observations.OfType<SessionForked>().ToArray() is [var notice] && notice.SourceSessionId == source &&
                     notice.Response.SessionId == fork.SessionId && source != fork.SessionId, "unconfirmed fork identity");
@@ -115,10 +111,14 @@ public class LiveSteering
                 Require(copy.Id == fork.SessionId && !session.IsClosed && history.ToString().Trim() == marker,
                     "missing original assistant marker on fork replay");
                 Log("PASS loaded fork replayed the marker");
-                Require(queued && queueReport && cleared && clearReport && !injected, "missing queue/clear evidence or observed injection");
-                return true;
+                Require(queued && cleared && message != null, "missing queue or clear reply");
+                return message!;
             });
             ct.ThrowIfCancellationRequested();
+            var final = observations.ToArray(); // Reader stopped, including any late reports during fork/load.
+            SingleTurn(final, source!, UpdateScope.DuringPrompt);
+            ClearedWithoutInjection(source!, messageId, final);
+            Log("PASS matching queue and clear reports; no matching injection observed");
             Require(!workspace.EnumerateFileSystemInfos().Any(), "scratch workspace changed");
             Log("PASS steering and fork contract");
         }

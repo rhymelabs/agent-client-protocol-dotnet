@@ -118,6 +118,48 @@ public class ConcurrentSessionTests
     }
 
     [Test]
+    public async Task Repeated_overlapping_prompts_route_updates_and_reverse_replies_while_cancellation_rotates()
+    {
+        await using var peer = new ScriptedAgent();
+        await using var client = await peer.ConnectAsync();
+        AcpSession[] sessions = [await peer.OpenAsync(client, "A"), await peer.OpenAsync(client, "a"),
+            await peer.OpenAsync(client, "B"), await peer.OpenAsync(client, "b")];
+        string[] reasons = ["end_turn", "max_tokens", "max_turn_requests", "refusal"];
+        for (int round = 0; round < 24; round++)
+        {
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(peer.Deadline);
+            int cancelled = round % sessions.Length;
+            var turns = sessions.Select((session, i) => session.PromptAsync($"round {round}",
+                i == cancelled ? stop.Token : peer.Deadline).ToArrayAsync().AsTask()).ToArray();
+            var requests = new Dictionary<string, System.Text.Json.JsonElement>();
+            foreach (var _ in sessions)
+            {
+                var frame = await peer.ReceiveAsync("session/prompt");
+                requests.Add(frame.GetProperty("params").GetProperty("sessionId").GetString()!, frame);
+            }
+            await stop.CancelAsync();
+            var cancel = await peer.ReceiveAsync("session/cancel");
+            await Assert.That(cancel.GetProperty("params").GetProperty("sessionId").GetString()).IsEqualTo(sessions[cancelled].Id);
+            foreach (var session in sessions)
+                await peer.SendAsync($$$$$"""
+                    {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"{{{{{session.Id}}}}}","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"{{{{{round}}}}}:{{{{{session.Id}}}}}"}}}}
+                    """);
+            for (int i = sessions.Length - 1; i >= 0; i--)
+            {
+                if (i == cancelled) continue;
+                var id = sessions[i].Id;
+                await peer.ReplyAsync(requests[id], $$"""{"stopReason":"{{reasons[i]}}"}""");
+                var events = await turns[i].WaitAsync(peer.Deadline);
+                await Assert.That(events is [SessionNotification { SessionId: var target, Update: AgentMessageChunk
+                    { Content: TextContent text } }, PromptResponse reply] && target == id && text.Text == $"{round}:{id}" &&
+                    reply.StopReason == reasons[i]).IsTrue();
+            }
+            await peer.ReplyAsync(requests[sessions[cancelled].Id], """{"stopReason":"cancelled"}""");
+            await Assert.That(async () => await turns[cancelled]).Throws<OperationCanceledException>();
+        }
+    }
+
+    [Test]
     public async Task Rpc_error_is_local_but_transport_loss_faults_all_in_flight_requests()
     {
         await using var peer = new ScriptedAgent();

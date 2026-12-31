@@ -40,7 +40,11 @@ public class LiveCoordination
                     trial.Begin("restart");
                     await WithClient(trial, home, true, client => Restore(client, trial, team));
                 }
-                else await WithClient(trial, home, false, client => UntrustedControl(client, trial));
+                else
+                {
+                    var (send, mark) = await WithClient(trial, home, false, client => UntrustedControl(client, trial));
+                    TargetDenied(send, trial.Since(mark), trial.Review.Declined);
+                }
                 trial.Begin("final checks");
                 trial.Finish();
             }
@@ -120,7 +124,7 @@ public class LiveCoordination
         return new(session, selection);
     }
 
-    static async Task<bool> UntrustedControl(AcpClient client, Trial trial)
+    static async Task<(KiroPeerRequest, int)> UntrustedControl(AcpClient client, Trial trial)
     {
         trial.Begin("untrusted linked peers, no approvals armed");
         var ct = trial.Token;
@@ -130,12 +134,11 @@ public class LiveCoordination
         var mark = trial.Mark;
         var send = new KiroPeerRequest(a.Id, b.Id, $"IDLE {Guid.NewGuid():N}. No reply needed.");
         await trial.Prompt(a.Selection.PromptPeerMessageAsync(send, ct));
-        var sample = await trial.Settle(mark);
-        Require(trial.Review.Declined == 0, "unexpected host permission request");
-        TargetDenied(send, sample);
+        await trial.Settle(mark, events => Ended(events, a.Id) && events.OfType<KiroPeerSend>().Any(s =>
+            s.SessionId == a.Id && s.Phase == KiroPeerSendPhase.ToolFailed));
         await b.Session.CloseAsync(ct);
         await a.Session.CloseAsync(ct);
-        return true;
+        return (send, mark);
     }
 
     static async Task<Team> Exercise(AcpClient client, Trial trial)
@@ -180,7 +183,7 @@ public class LiveCoordination
         var d = await Open(client, trial, MessagingOnly with { Awareness = true });
         var mark = trial.Mark;
         await d.Session.SetKiroSessionToolAsync(KiroSessionTool.Conductor, true, ct);
-        await trial.Settle(mark);
+        await trial.Settle(mark, _ => trial.Monitor.GetConductorState(d.Id) is { Enabled: true, Offered: true });
         var before = trial.Monitor.GetConductorState(d.Id);
         trial.Check("enabled and offered before activation", () => Require(
             before is { Enabled: true, Offered: true, Activated: not true }, "missing or premature skill state"));
@@ -190,7 +193,7 @@ public class LiveCoordination
             mark = trial.Mark;
             await trial.Prompt(d.Selection.PromptAsync("Activate the actual bundled conductor skill now using disclose_context with id skill::conductor. " +
                 "Then stop. This is an isolated test. No onboarding, policy reads or writes, shell, messages or other tools.", ct));
-            await trial.Settle(mark);
+            await trial.Settle(mark, events => Ended(events, d.Id));
             var rows = await client.GetKiroRosterAsync(trial.Workspace, ct);
             trial.Check("Conductor skill disclosure and activation", () => Require(trial.Review.SkillSession == null &&
                 trial.Monitor.GetConductorState(d.Id).Activated == true && rows.GetValueOrDefault(d.Id)?.ConductorActivated == true,

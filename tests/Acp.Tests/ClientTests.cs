@@ -99,6 +99,8 @@ public class ClientTests
         await Assert.That(events.Current is SessionNotification { Update: AgentMessageChunk { Content: TextContent { Text: "one" } } }).IsTrue();
         await peer.SendAsync("""{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"two"}}}}""");
         await peer.ReplyAsync(prompt, """{"stopReason":"end_turn"}""");
+        // Ensure the reader has processed the terminal reply while the consumer is still paused.
+        await peer.OpenAsync(client, "fence");
         await Assert.That(await events.MoveNextAsync()).IsTrue();
         await Assert.That(events.Current is SessionNotification { Update: AgentMessageChunk { Content: TextContent { Text: "two" } } }).IsTrue();
         await Assert.That(await events.MoveNextAsync()).IsTrue();

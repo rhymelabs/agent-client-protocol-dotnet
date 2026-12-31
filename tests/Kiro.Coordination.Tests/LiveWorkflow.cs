@@ -76,7 +76,7 @@ public class LiveWorkflow
             File.WriteAllText(agent, Definition);
             File.WriteAllText(recipe, plan);
             Log("BEGIN untrusted scratch; no approval handlers");
-            await LiveCoordination.WithCli(workspace.FullName, home.FullName, false, options, ct, async client =>
+            var (runId, inspection) = await LiveCoordination.WithCli(workspace.FullName, home.FullName, false, options, ct, async client =>
             {
                 var methods = client.Agent.GetKiroCapabilities().ExtensionMethods;
                 var required = new[] { "new", "inspect", "load", "invoke", "listRecipes" };
@@ -124,16 +124,17 @@ public class LiveWorkflow
                 });
                 Log("PASS reported run completion");
                 var after = await client.InspectKiroWorkflowAsync(id, ct);
-                Completed(parent, id, marker, after, observations.OfType<KiroWorkflowLifecycle>().ToArray());
-                Log("PASS worker ID, captured marker, node and run completion, final inspection");
                 await wake.Task.WaitAsync(TimeSpan.FromSeconds(60), ct);
-                var ended = SingleTurn(observations.ToArray(), parent, UpdateScope.OutsidePrompt);
-                Require(ended.AgentInitiated == true && ended.AgentInitiatedReason == "workflow-complete-wake",
-                    "missing parent completion wake");
-                Log("PASS matched parent wake and turn end");
-                return true;
+                return (id, after);
             });
             ct.ThrowIfCancellationRequested();
+            // WithCli has joined the reader. Include any contradictions received during the wake or shutdown.
+            var final = observations.ToArray();
+            Completed(parent!, runId, marker, inspection, final.OfType<KiroWorkflowLifecycle>().ToArray());
+            var ended = SingleTurn(final, parent!, UpdateScope.OutsidePrompt);
+            Require(ended.AgentInitiated == true && ended.AgentInitiatedReason == "workflow-complete-wake",
+                "missing parent completion wake");
+            Log("PASS worker ID, captured marker, ordered completion, final inspection and parent wake");
             Require(!workspace.EnumerateFileSystemInfos().Any(), "scratch workspace changed");
             Log($"PASS workflow contract; observed turns={starts}");
         }

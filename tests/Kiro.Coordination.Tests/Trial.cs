@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
+using System.Threading.Channels;
 using Acp;
 using Acp.Kiro;
 using Acp.Protocol;
@@ -13,6 +14,7 @@ internal sealed class Trial(string workspace, Action<string> log) : IDisposable
 {
     readonly CancellationTokenSource deadline = new(TimeSpan.FromMinutes(12));
     readonly ConcurrentQueue<object> events = new();
+    readonly Channel<bool> changed = Channel.CreateBounded<bool>(1);
     int starts, prompts, active, failures;
     string? stopped;
     public string Workspace => workspace;
@@ -42,21 +44,30 @@ internal sealed class Trial(string workspace, Action<string> log) : IDisposable
                 case KiroWorkflowEvent: Stop("unexpected workflow"); break;
             }
             if (item is KiroTurn or KiroPeerMessage or KiroPeerSend or KiroSteeringInjected or KiroConductorState)
-                events.Enqueue(item.Value!);
+                Record(item.Value!);
         });
         return Review.Options with { OnEvent = Observe };
     }
 
+    void Record(object item)
+    {
+        events.Enqueue(item);
+        changed.Writer.TryWrite(true); // Coalesce signals, never the observations themselves.
+    }
+
     void Observe(AcpEvent item)
     {
+        // Only correlate a diagnostic with a failure emitted by this same frame. An orphan
+        // patch must not retroactively reclassify a previous failure with the same tool ID.
+        int before = Mark;
         Monitor.Observe(item);
-        // 3.14 uses the same failed tool status for denied targets, host refusals and ownership
-        // errors. Preserve just the known category, never the diagnostic or target text.
         if (item is SessionUpdateReceived { Scope: UpdateScope.DuringPrompt, Notification: var note } &&
             note.Update is ToolCallUpdateNotification { Status: "failed", RawOutput: { ValueKind: JsonValueKind.Object } output } patch &&
             output.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.String &&
-            message.GetString()!.StartsWith("Failed to send message: Not authorized to target session ", StringComparison.Ordinal))
-            events.Enqueue(new TargetRefusal(note.SessionId, patch.ToolCallId));
+            Since(before).OfType<KiroPeerSend>().ToArray() is [{ Phase: KiroPeerSendPhase.ToolFailed } failed] &&
+            failed.SessionId == note.SessionId && failed.ToolCallId == patch.ToolCallId &&
+            message.ValueEquals($"Failed to send message: Not authorized to target session '{failed.RecipientSessionId}'."))
+            Record(new TargetRefusal(note.SessionId, patch.ToolCallId, failed.RecipientSessionId));
     }
 
     void Stop(string reason)
@@ -95,17 +106,33 @@ internal sealed class Trial(string workspace, Action<string> log) : IDisposable
         return answer.ToString().Trim();
     }
 
-    public async Task<object[]> Settle(int mark)
+    public async Task<object[]> Settle(int mark, Func<object[], bool>? ready = null)
     {
-        // Silence only closes a sampling window. All positive assertions need explicit events.
-        int last;
-        do
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        limit.CancelAfter(TimeSpan.FromSeconds(60));
+        object[] sample;
+        try
         {
-            last = Mark;
-            await Task.Delay(1500, Token);
-        } while (Volatile.Read(ref active) != 0 || Mark != last);
-        Review.Hops = [];
-        var sample = Since(mark);
+            while (true)
+            {
+                limit.Token.ThrowIfCancellationRequested();
+                sample = Since(mark);
+                if (Volatile.Read(ref active) == 0 && (ready == null || ready(sample)))
+                {
+                    if (ready != null) break;
+                    // A link or restore has no required wake. Only drain optional observations here.
+                    await Task.Delay(1500, limit.Token);
+                    if (Mark == mark + sample.Length && Volatile.Read(ref active) == 0) break;
+                    continue;
+                }
+                await changed.Reader.ReadAsync(limit.Token);
+            }
+        }
+        catch (OperationCanceledException) when (!Token.IsCancellationRequested)
+        {
+            throw new CheckFailed("timed out waiting for phase evidence");
+        }
+        finally { Review.Hops = []; }
         log($"  turns={sample.OfType<KiroTurn>().Count(t => t.Phase == KiroTurnPhase.Started)} " +
             $"attempts={sample.OfType<KiroPeerSend>().Count(s => s.Phase == KiroPeerSendPhase.Attempted)} " +
             $"notices={sample.OfType<KiroPeerMessage>().Count()} steering={sample.OfType<KiroSteeringInjected>().Count()} " +
