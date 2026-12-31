@@ -66,16 +66,49 @@ public sealed class KiroSessionMonitor(Action<KiroActivity> report)
         {
             if (info.Field("agentInitiated").ValueKind == JsonValueKind.True)
                 ObserveTurn(session, info, scope, KiroTurnPhase.AgentInitiationReported);
-            return;
         }
-        if (notification.Update is not SessionInfoUpdate) return;
+        else if (notification.Update is SessionInfoUpdate) ObserveInfo(notification, scope, info);
+    }
+
+    void ObserveInfo(SessionNotification notification, UpdateScope scope, JsonElement info)
+    {
+        var session = notification.SessionId;
         switch (info.Text("kind"))
         {
             case "turn_start": ObserveTurn(session, info, scope, KiroTurnPhase.Started); break;
             case "turn_completion": ObserveTurn(session, info, scope, KiroTurnPhase.CompletionReported); break;
             case "turn_end": ObserveTurn(session, info, scope, KiroTurnPhase.Ended); break;
-            case "session_usage": emit(new KiroSessionUsage(session, KiroUsage.Amounts(info.Field("credits")))); break;
+            case "session_usage": emit(KiroUsage.Session(session, info)); break;
             case "context_usage": emit(KiroUsage.Context(session, info)); break;
+            case "user_message_id_assigned" when Identifier(info, "userMessageId") is string id:
+                emit(new KiroUserMessageIdAssigned(session, id, scope));
+                break;
+            case "display_error":
+                emit(new KiroDisplayError(session, info.Text("errorType"), info.Text("message"), info.Text("retryErrorType")));
+                break;
+            case "pending_interaction":
+                emit(new KiroPendingInteraction(Interaction(session, info), info.Text("interactionType"), info.Text("question"),
+                    info.Field("options") is { ValueKind: JsonValueKind.Array } options ? options : null));
+                break;
+            case "interaction_resolved":
+                emit(new KiroInteractionResolved(Interaction(session, info), info.Text("outcome"), info.Text("selectedOption"),
+                    info.Text("context")));
+                break;
+            case "summarization_started": emit(new KiroSummarization(session, KiroSummarizationPhase.Started)); break;
+            case "summarization_separator": emit(new KiroSummarization(session, KiroSummarizationPhase.Separator)); break;
+            case "summarization_completed":
+                emit(new KiroSummarization(session, KiroSummarizationPhase.Completed,
+                    info.Text("conversationSummary"), info.Flag("truncated")));
+                break;
+            case "summarization_failed":
+                emit(new KiroSummarization(session, KiroSummarizationPhase.Failed, Reason: info.Text("reason")));
+                break;
+            case "summary_message": emit(new KiroSummaryMessage(session, info.Text("content"))); break;
+            case "recap": emit(new KiroRecap(session, info.Text("text"))); break;
+            case "checkpoint_restore_availability":
+                var availability = info.Field("availability");
+                emit(new KiroCheckpointRestoreAvailability(session, availability.Flag("allowed"), availability.Text("reason")));
+                break;
             case "steering_injected":
                 var notice = info.Field("notification");
                 emit(new KiroSteeringInjected(session, info.Text("messageId"), notice.Text("notifyId"),
@@ -93,6 +126,14 @@ public sealed class KiroSessionMonitor(Action<KiroActivity> report)
                 if (notification.GetKiroModelEvent() is { } model) emit(model);
                 break;
         }
+    }
+
+    static KiroInteraction Interaction(string session, JsonElement info)
+    {
+        // The mirror has its own nested ask metadata. Never correlate using the tool ID alone.
+        var ask = info.Field("_meta").Field("kiro");
+        return new(session, Identifier(info, "toolCallId"), Identifier(ask, "askId"), ask.Text("askKind"),
+            Count(info.Field("consentRound")), Identifier(ask.Field("requester"), "sessionId"), info.Flag("copy"));
     }
 
     void ObserveTurn(string session, JsonElement info, UpdateScope scope, KiroTurnPhase phase)
@@ -155,7 +196,9 @@ public sealed class KiroSessionMonitor(Action<KiroActivity> report)
 
     void ObserveExtension(string method, JsonElement data)
     {
-        if (method == "_kiro/progressive_context/items_changed" && Identifier(data, "sessionId") is string session)
+        if (method == "_kiro/memory/syncStatus" && Identifier(data, "state") is string state)
+            emit(new KiroMemorySyncStatus(state));
+        else if (method == "_kiro/progressive_context/items_changed" && Identifier(data, "sessionId") is string session)
             conductor.Resources(session, data);
         else if (method == "_kiro/sessions/changed")
         {

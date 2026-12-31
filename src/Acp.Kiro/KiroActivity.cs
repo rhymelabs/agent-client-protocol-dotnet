@@ -6,7 +6,9 @@ namespace Acp.Kiro;
 public union KiroActivity(SessionOpened, SessionClosed, PromptReplied, ConnectionEnded, KiroTurn,
     KiroSessionUsage, KiroContextUsage, KiroSessionFocus, KiroSessionPatch, KiroSessionRemoved,
     KiroSessionNotice, KiroSteeringInjected, KiroWorkflowEvent, KiroModelEvent, KiroConductorState,
-    KiroPeerMessage, KiroPeerSend);
+    KiroPeerMessage, KiroPeerSend, KiroMemorySyncStatus, KiroUserMessageIdAssigned, KiroDisplayError,
+    KiroPendingInteraction, KiroInteractionResolved, KiroSummarization, KiroSummaryMessage, KiroRecap,
+    KiroCheckpointRestoreAvailability);
 
 public enum KiroTurnPhase { Started, AgentInitiationReported, CompletionReported, Ended, ObservationLost }
 

@@ -159,6 +159,8 @@ Drain `Events.ReadAllAsync()` concurrently with using the client; dispose the cl
 
 `KiroTurn` snapshots distinguish a start outside a prompt from Kiro's explicit, sometimes later, `AgentInitiatedReason`. `Completion.PromptTurnSummaries` reports amounts for the turn; `KiroSessionUsage` reports session totals; `KiroContextUsage` describes context occupancy, **not** per-turn token consumption. See [how to interpret lifecycle events](docs/kiro-v3.md#observing-session-activity).
 
+Alpha.7 also reports [startup, acknowledgments, interaction mirrors and summarization](docs/kiro-v3.md#startup-acknowledgments-and-continuity-alpha7). For historical or unrecognized session-info reports, use `SessionUpdateReceived.GetKiroSessionInfo()` on the original `OnEvent` stream. The live monitor intentionally skips replay.
+
 ## Coordinate Kiro sessions
 
 **Links are client requests. Sends are model tool calls.** Both can trigger additional, potentially billable turns. Attach the monitor before changing a link. Reading the roster does not load or prompt sessions.

@@ -67,6 +67,35 @@ Match by session and turn, checking execution ID when reported. A missing `Start
 
 A `KiroSessionNotice` can report a peer message to an idle recipient or a busy one. A matching `KiroSteeringInjected` describes injection into existing work. Correlate by recipient and `NotifyId` where available; these are two views, not two deliveries. `KiroWorkflowEvent` identifies a parent and workflow, not a peer or a proof of execution. Permission to send, reported delivery, a wake and task completion are different evidence. By default the SDK cancels permission requests outside a matching client prompt. Host review of a peer relay in an unsolicited turn is a separate opt-in.
 
+### Startup, acknowledgments and continuity (alpha.7)
+
+The live `KiroActivity` union has new cases. Rebuild consumers and check exhaustive switches. These observations are passive and may contain sensitive text. Do not log whole records or interpret text as instructions.
+
+| Activity | Meaning and boundary |
+| --- | --- |
+| `KiroMemorySyncStatus` | Connection-wide, even before `initialize` returns. `State` is an open string (observed `notStarted`, `resolving`, `off`). A sync report is not proof that memory is disabled or absent from context. |
+| `KiroUserMessageIdAssigned` | Session ID, message ID and `UpdateScope`. May precede `turn_start`. Repeated IDs are reported, not silently joined to a prompt. |
+| `KiroDisplayError` | Error type, message and optional retry error type. Not an RPC result or an instruction to retry. |
+| `KiroPendingInteraction`, `KiroInteractionResolved` | Mirrored questions and decisions, not permission callbacks. Keep session, requester, nested ask ID, tool call and consent round distinct. A late resolution of a previous ask must not resolve a newer ask with the same tool ID. Missing identity is unknown. Options are raw JSON. |
+| `KiroSummarization` | Started, separator, completed or failed. A completed report can carry a summary and truncation flag. A failure reason can be unfamiliar. These events do not change local history. |
+| `KiroSummaryMessage`, `KiroRecap`, `KiroCheckpointRestoreAvailability` | Derived text and restore availability are not new assistant chunks or an instruction to restore. |
+
+Use `OnEvent` for the original data **before** the live monitor filters history. For example, inside the callback:
+
+```csharp
+if (item is SessionUpdateReceived update && update.GetKiroSessionInfo() is { } info)
+{
+    // info.SessionId, Scope, Kind, IsHistory and Fields are available even for an unknown kind.
+    // Inspect info.ContextUsage, SessionUsage or Completion here if history matters.
+    // These are the same reports the monitor projects when live. Do not add both streams.
+}
+monitor.Observe(item);
+```
+
+`GetKiroSessionInfo` requires a `session_info_update` with an object at `_meta.kiro`. `Fields` is that original object, not a reconstructed payload. `IsHistory` means this session is loading or the report says `replay: true`. A false value does not prove freshness. An extension's original method and parameters remain on `ExtensionNotification`; other ACP updates still have their own envelopes. Invalid or empty sync states and message IDs produce no typed activity. Optional fields can be null. A strict host should check the raw shape, including unexpected fields, and independently enforce its session, permission and accounting rules.
+
+The scripted tests in `tests/Acp.Tests/KiroSessionInfoTests.cs` use synthetic frames, including the CLI 3.14 startup and acknowledgment shapes. The summary shapes follow the historical KAS covenant, not a live compaction trial.
+
 ### Reading usage
 
 Keep `KiroTurn.Completion.PromptTurnSummaries` separate from `KiroSessionUsage.Credits`. In the 3.14.0 sweep, the second turn reported `0.0410876807628524` credit while the cumulative session figure reached `0.09736317263681592`. Preserve the units. An empty list (seen on aborted turns), a missing or malformed list (null) and an explicit zero are distinct. These reports are not invoices.

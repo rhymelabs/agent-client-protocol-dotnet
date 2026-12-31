@@ -52,6 +52,9 @@ internal static class KiroUsage
         return result.AsReadOnly();
     }
 
+    public static KiroSessionUsage Session(string sessionId, JsonElement info) =>
+        new(sessionId, Amounts(info.Field("credits")));
+
     public static KiroTurnCompletion Completion(JsonElement info)
     {
         var elapsed = info.Field("elapsedTime");
