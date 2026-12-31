@@ -4,7 +4,7 @@ using Acp.Protocol;
 
 namespace Acp;
 
-/// <summary>The original setup reply. Only session/new returns the session ID on the wire.</summary>
+/// <summary>The original open reply. Of these methods, only session/new returns the session ID.</summary>
 public union SessionStart(NewSessionResponse, LoadSessionResponse, ResumeSessionResponse);
 
 /// <summary>Zero or more notifications, then exactly one prompt response on success.</summary>
@@ -14,13 +14,26 @@ public sealed class AcpSession
 {
     readonly Connection connection;
     readonly SessionRegistration registration;
-    readonly bool canClose;
+    readonly bool canClose, canFork;
     public SessionStart Initial { get; }
     public string Id => registration.Id;
     public bool IsClosed => registration.Closed;
 
-    internal AcpSession(Connection connection, SessionRegistration registration, SessionStart initial, bool canClose) =>
-        (this.connection, this.registration, Initial, this.canClose) = (connection, registration, initial, canClose);
+    internal AcpSession(Connection connection, SessionRegistration registration, SessionStart initial, bool canClose, bool canFork) =>
+        (this.connection, this.registration, Initial, this.canClose, this.canFork) =
+            (connection, registration, initial, canClose, canFork);
+
+    /// <summary>Fork this open session into a new saved ID. Unstable ACP v1; requires sessionCapabilities.fork.</summary>
+    /// <remarks>Neither opens the fork nor closes the source. A lost reply need not mean creation failed.</remarks>
+    public Task<ForkSessionResponse> ForkAsync(string workingDirectory, CancellationToken cancellationToken = default)
+    {
+        if (!Path.IsPathFullyQualified(workingDirectory))
+            throw new ArgumentException("ACP requires an absolute path.", nameof(workingDirectory));
+        if (!canFork) throw new NotSupportedException("The agent did not advertise session/fork.");
+        var request = new ForkSessionRequest { SessionId = Id, Cwd = workingDirectory };
+        return connection.CallAsync("session/fork", request, AcpJson.Default.ForkSessionRequest,
+            AcpJson.Default.ForkSessionResponse, cancellationToken, session: registration);
+    }
 
     /// <summary>Explicitly close this session, not the connection. This can interrupt agent-initiated work.</summary>
     public Task<CloseSessionResponse> CloseAsync(CancellationToken cancellationToken = default)

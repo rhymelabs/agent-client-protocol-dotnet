@@ -5,7 +5,7 @@ namespace Acp;
 
 /// <summary>Connection-wide observations, in reader order. These do not replace RPC results.</summary>
 public union AcpEvent(SessionOpened, SessionUpdateReceived, PromptReplied, ExtensionNotification,
-    SessionClosed, ConnectionEnded, SessionsListed, SessionConfigurationSet, SessionDeleted);
+    SessionClosed, ConnectionEnded, SessionsListed, SessionConfigurationSet, SessionDeleted, SessionForked);
 
 public sealed record SessionOpened(string SessionId, SessionStart Initial)
 {
@@ -15,6 +15,8 @@ public sealed record SessionOpened(string SessionId, SessionStart Initial)
 public sealed record SessionsListed(ListSessionsResponse Page);
 public sealed record SessionConfigurationSet(string SessionId, SetSessionConfigOptionResponse Response);
 public sealed record SessionClosed(string SessionId);
+/// <summary>Reported creation of a separate session, not a SessionOpened event.</summary>
+public sealed record SessionForked(string SourceSessionId, ForkSessionResponse Response);
 /// <summary>The agent acknowledged session/delete. Not evidence of physical erasure or remote inactivity.</summary>
 public sealed record SessionDeleted(string SessionId, DeleteSessionResponse Response);
 public sealed record PromptReplied(string SessionId, PromptResponse Response);

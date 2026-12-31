@@ -104,6 +104,9 @@ public sealed class AcpClient : IAsyncDisposable
             AcpJson.Default.DeleteSessionResponse, cancellationToken);
     }
 
+    AcpSession Opened(SessionSetup setup, SessionStart initial) =>
+        new(connection, setup.Opened!, initial, Advertised("close"), Advertised("fork"));
+
     public Task<AcpSession> CreateSessionAsync(string workingDirectory, CancellationToken cancellationToken = default) =>
         CreateSessionAsync(new NewSessionRequest { Cwd = workingDirectory, McpServers = [] }, cancellationToken);
 
@@ -115,7 +118,7 @@ public sealed class AcpClient : IAsyncDisposable
         var setup = new SessionSetup();
         var response = await connection.CallAsync(AcpMethods.SessionNew, request, AcpJson.Default.NewSessionRequest,
             AcpJson.Default.NewSessionResponse, cancellationToken, setup: setup).ConfigureAwait(false);
-        return new AcpSession(connection, setup.Opened!, response, Advertised("close"));
+        return Opened(setup, response);
     }
 
     /// <summary>Load an existing session using the original absolute workspace path. Never creates a replacement.</summary>
@@ -141,7 +144,7 @@ public sealed class AcpClient : IAsyncDisposable
         var setup = new SessionSetup(request.SessionId, onReplay);
         var response = await connection.CallAsync(AcpMethods.SessionLoad, request, AcpJson.Default.LoadSessionRequest,
             AcpJson.Default.LoadSessionResponse, cancellationToken, setup: setup).ConfigureAwait(false);
-        return new AcpSession(connection, setup.Opened!, response, Advertised("close"));
+        return Opened(setup, response);
     }
 
     /// <summary>Resume a saved session without requesting history. Never falls back to load or new.</summary>
@@ -156,7 +159,7 @@ public sealed class AcpClient : IAsyncDisposable
         var setup = new SessionSetup(sessionId, Resuming: true);
         var response = await connection.CallAsync(AcpMethods.SessionResume, request, AcpJson.Default.ResumeSessionRequest,
             AcpJson.Default.ResumeSessionResponse, cancellationToken, setup: setup).ConfigureAwait(false);
-        return new AcpSession(connection, setup.Opened!, response, Advertised("close"));
+        return Opened(setup, response);
     }
 
     public ValueTask DisposeAsync() => connection.DisposeAsync();

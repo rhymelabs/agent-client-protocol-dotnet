@@ -93,6 +93,15 @@ internal sealed class Connection : IAsyncDisposable
                     case ResumeSessionResponse resumed when request is ResumeSessionRequest resume:
                         Open(resume.SessionId, resumed, resumed.ConfigOptions);
                         break;
+                    case ForkSessionResponse forked when request is ForkSessionRequest source:
+                        lock (gate)
+                        {
+                            if (string.IsNullOrWhiteSpace(forked.SessionId) || Configurations.IsOpen(forked.SessionId) ||
+                                bySession.ContainsKey(forked.SessionId))
+                                throw new InvalidDataException("Agent did not assign a distinct, unused fork ID.");
+                        }
+                        options.OnEvent?.Invoke(new SessionForked(source.SessionId, forked));
+                        break;
                     case DeleteSessionResponse deleted when request is DeleteSessionRequest delete:
                         options.OnEvent?.Invoke(new SessionDeleted(delete.SessionId, deleted));
                         break;
