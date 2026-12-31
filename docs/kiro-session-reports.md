@@ -13,7 +13,7 @@ The 3.14.0 session-info inventory lists 30 `_meta.kiro.kind` values on `session_
 
 ## Evidence and limits
 
-The eight additions use static evidence from CLI 3.14.0's V3 agent emitters and synthetic tests. Historical declarations and captures support some shapes, but there was no new live run. The kind list alone does not establish field names or types.
+The eight additions use static evidence from CLI 3.14.0's V3 agent emitters and synthetic tests. Historical declarations and captures support some shapes. The [alpha.9 live checks](kiro-v3.md#alpha9-validation) were not coverage tests for these eight kinds. The kind list alone does not establish field names or types.
 
 | Activity | What the monitor reports |
 | --- | --- |

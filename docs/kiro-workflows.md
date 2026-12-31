@@ -48,7 +48,7 @@ Path creation and load were observed on 3.12 and 3.14 even with workflows disabl
 
 ## Explicit mutations — potentially billable
 
-Each method below sends one request via `AcpClient.CallExtensionAsync` under `_kiro/workflow/`. The request/reply shapes were observed on 3.12; advertisement on 3.14 alone does not establish current runtime behavior. None runs in response to a notification, error, cancellation or disposal.
+Each method below sends one request via `AcpClient.CallExtensionAsync` under `_kiro/workflow/`. The request/reply shapes were observed on 3.12. The [alpha.9 live check](kiro-v3.md#alpha9-validation) also exercised `invoke` on V3 with one synthetic step. It did not exercise pause, resume, cancel or retry. None runs in response to a notification, error, cancellation or disposal.
 
 | Client method | Request | Immediate reply |
 | --- | --- | --- |

@@ -3,7 +3,7 @@
 An independent, early-stage C# 15 client for [ACP](https://agentclientprotocol.com/protocol/v1/overview). Targets .NET 11. Not an official ACP SDK. Package names are local working names; no NuGet packages have been published.
 
 - **Acp.Protocol** — contracts generated from a pinned subset of the upstream v1 schema, with source-generated `System.Text.Json` metadata.
-- **Acp** — a client over two streams. List, create, load, resume, close and delete sessions where supported, stream concurrent prompts in different sessions, change configuration, handle permissions and observe notifications. No runtime dependencies outside `Acp.Protocol` and .NET.
+- **Acp** — a client over two streams. List, create, fork, load, resume, close and delete sessions where supported, stream concurrent prompts in different sessions, change configuration, handle permissions and observe notifications. No runtime dependencies outside `Acp.Protocol` and .NET.
 - **Acp.Kiro** — optional Kiro CLI V3 extensions for model selection, permissions, routing, [turn monitoring and usage](#observe-kiro-between-prompts), [session relationships, peer messages and Conductor](#coordinate-kiro-sessions). References `Acp`; no additional runtime dependencies.
 
 ## Try it offline
@@ -55,13 +55,15 @@ static async Task AskAsync(Stream fromAgent, Stream toAgent, string workspace, C
 
 ## Work with multiple sessions
 
-Start one operation per session ID at a time. Different sessions can prompt, configure, load or close concurrently. Only one `CreateSessionAsync` can be pending because the agent assigns the ID. If advertised, `await client.ListSessionsAsync(cancellationToken: ct)` reads one page without opening anything. Pass `page.NextCursor` as `cursor` until it is null.
+Start one ordinary operation per session ID at a time. A [prompt extension](docs/kiro-interactions.md#send-a-user-instruction-during-a-prompt) can run alongside its active prompt. Different sessions can prompt, configure, load or close concurrently. Only one `CreateSessionAsync` can be pending because the agent assigns the ID. If advertised, `await client.ListSessionsAsync(cancellationToken: ct)` reads one page without opening anything. Pass `page.NextCursor` as `cursor` until it is null.
 
 A prompt starts on enumeration. Cancelling or breaking out early sends `session/cancel` for that session if still pending. The client allows three seconds for the terminal reply before giving up the connection. The other sessions can continue during that wait. A failed drain, interrupted write, cancellation of a dispatched non-prompt request or broken transport can end **all** pending operations. Cancellation does not roll back effects.
 
 `await session.CloseAsync(ct)` requires advertised `session/close`. Cancel and drain a pending client prompt first. A successful close invalidates every handle for that ID, including configuration waits, without closing other sessions. A later load gives you a new handle. Closing is not deletion and may interrupt work the agent started itself.
 
 `client.ResumeSessionAsync(id, cwd, ct)` opens a saved session **without requesting history** if `sessionCapabilities.resume` is advertised. `client.DeleteSessionAsync(id, ct)` requires `sessionCapabilities.delete` and a session not open on this connection. It never closes one for you. See [stream limits and saved sessions](docs/client-lifecycle.md) for failure and cancellation semantics.
+
+`await session.ForkAsync(cwd, ct)` requires `sessionCapabilities.fork` (unstable ACP v1). It returns a separate saved ID without opening it. [Session modes](docs/session-modes.md) are scoped to open sessions: standard `SetModeAsync` checks `session.Modes.AvailableModes`; `SetKiroModeAsync` instead checks Kiro's `mode` configuration selector and verifies readback.
 
 ## Reopen a session
 
@@ -85,7 +87,9 @@ static async Task<AcpSession> ReopenAsync(AcpClient client, string savedId, stri
 
 The callback runs on the reader, in wire order, for updates matching that ID during `session/load`. These can include configuration and other non-message updates. `OnSessionUpdate` still sees all updates; don't append the same history twice. A failed load can deliver partial history, so wait for success before committing it. The SDK never falls back to `session/new` or resends an old prompt.
 
-**Updating to alpha.8:** Rebuild consumers and check exhaustive switches. `session.Initial` is a `SessionStart` union of `NewSessionResponse`, `LoadSessionResponse` and `ResumeSessionResponse`. Use `session.Id` in all three cases. `UpdateScope` adds `DuringResume`, `AcpEvent` and `KiroActivity` add `SessionDeleted`, and `KiroActivity` also adds queued and cleared steering reports. See [alpha.7 additions](docs/kiro-v3.md#startup-acknowledgments-and-continuity-alpha7) if upgrading from alpha.6.
+**Updating to alpha.9:** `AcpEvent` and `KiroActivity` add `SessionForked` (not `SessionOpened`). `KiroActivity` also adds eight [session reports](docs/kiro-session-reports.md). Review exhaustive switches. No new agent operation is automatic.
+
+**Earlier changes in alpha.8:** Rebuild consumers and check exhaustive switches. `session.Initial` is a `SessionStart` union of `NewSessionResponse`, `LoadSessionResponse` and `ResumeSessionResponse`. Use `session.Id` in all three cases. `UpdateScope` adds `DuringResume`, `AcpEvent` and `KiroActivity` add `SessionDeleted`, and `KiroActivity` also adds queued and cleared steering reports. See [alpha.7 additions](docs/kiro-v3.md#startup-acknowledgments-and-continuity-alpha7) if upgrading from alpha.6.
 
 **Permission callbacks:** Use `context.Request` for the original `RequestPermissionRequest`. `context.Invocation` is an optional snapshot from earlier `tool_call` and `tool_call_update` notifications for the same turn, session and tool-call ID. It never comes from a history replay. Kiro clients can read `context.Request.GetKiroPermission()` for reported tool and consent fields. Treat reported fields as untrusted and raw inputs as potentially sensitive. Neither a display title nor a prior invocation grants permission.
 
@@ -203,9 +207,9 @@ See [the coordination guide and evidence](docs/kiro-v3.md#session-coordination) 
 
 ## Discover Kiro capabilities and observe work
 
-- [Steering and consent](docs/kiro-interactions.md): distinguish queued, injected and cleared messages, and inspect requester and workflow attribution without granting permission.
+- [Steering and consent](docs/kiro-interactions.md): send or clear user instructions during a prompt, distinguish queueing from injection, and inspect requester attribution without granting permission.
 - [Read-only discovery](docs/kiro-discovery.md): inspect session configuration, MCP status, resource catalogs and event sources. An inventory is not a subscription.
-- [Workflows](docs/kiro-workflows.md): observe node and run events, list recipes and runs, or inspect a workflow. Explicit invoke, pause, resume, cancel and node retry operations can cause billable activity. No control runs automatically.
+- [Workflows](docs/kiro-workflows.md): list, inspect, create from a recipe path, load a run, or observe node and run events. Creation is separate from invocation. Explicit invoke, pause, resume, cancel and node retry operations can cause billable activity. No control runs automatically.
 
 ## Contracts
 

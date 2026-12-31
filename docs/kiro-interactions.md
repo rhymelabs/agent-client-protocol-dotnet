@@ -12,7 +12,20 @@ Correlation uses exact IDs, not text, position, ID prefixes or prompt timing. Th
 
 A busy recipient may receive both a `KiroSessionNotice` and an injection with `Sender == "peer"`. Their text can differ. Count the corresponding `KiroPeerMessage` once, not the notice and injection as additional deliveries. Peer deduplication uses `(SessionId, NotifyId)` separately from steering correlation. Without a notification ID, deduplication isn't possible. `NotificationSeverity` is a top-level field; `NotificationKind`, `NotificationStatus`, `BufferOnly`, `Sender`, `CallerSessionId` and `NotifyId` come from the nested notification. Direct steering can look like a notification. Neither text nor severity identifies a peer or authorizes an action.
 
-These observations send no RPCs. There is no typed `_session/steer` or `_session/steer/clear` operation: the generic extension transport correlates RPC IDs but does not validate an open session handle. Do not automatically resubmit queued text as a prompt.
+## Send a user instruction during a prompt
+
+The monitor sends no RPCs. To steer **explicitly**, keep draining `PromptAsync` and call from a separate host task, never from an observer callback. Use a trusted user instruction and check budget and scope first. Steering can change what the agent does, be persisted, and affect spend.
+
+```csharp
+var result = await session.SteerKiroAsync(message, ct);
+// Match result.MessageId against this session's reports; they can arrive before the reply.
+```
+
+`_session/steer` sends `sessionId` and `message` only. The helper rejects blank text and reserved `[notification/` envelopes. `Queued` can be false with a `Dropped` reason such as `epoch_changed`. A positive reply is not proof of injection, delivery or compliance. If the user separately asks to clear **all outstanding steering for this session**, `await session.ClearKiroSteeringAsync(ct)` sends `_session/steer/clear` with just `sessionId`. Inspect `Cleared` and `MessageIds`. This is not a selective undo, prompt cancellation or removal of previously consumed content.
+
+Both use `session.CallPromptExtensionAsync`, which requires a matching open handle, exactly one matching `sessionId`, and a dispatched, uncancelled client prompt. Idle sessions, agent-initiated work and history replay are not targets. The SDK rechecks the original prompt at write time. Only one control per session can be pending. A late reply delays new operations on that session but does not delay the prompt reply. These local checks cannot bind a remote turn: the wire request has no turn ID.
+
+Unlike `_kiro/workflow/*`, `_session/steer` worked without an `extensionMethods` entry in a 3.12 capture. The [alpha.9 live check](kiro-v3.md#alpha9-validation) exercised both operations on V3. These helpers are opt-in without an advertisement check. Unsupported calls can return `AcpException`; malformed or conflicting replies raise `InvalidDataException`. Cancelling after dispatch ends the connection, not the remote operation. Never automatically retry, resend as a prompt, or interpret a missing reply as refusal.
 
 ## Permission requests and mirrors
 

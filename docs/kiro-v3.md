@@ -2,6 +2,24 @@
 
 Kiro CLI V3 speaks ACP wire v1. The [V3 migration guide](https://kiro.dev/docs/cli/v3/acp-migration/) describes the launch flag, session configuration and optional extensions. The host must choose V3 explicitly. Neither ACP version negotiation nor an installed CLI version identifies the available model choices.
 
+## Alpha.9 validation
+
+- [Session reports](kiro-session-reports.md) cover all 30 known 3.14 session-info kind names with varying depth. Static payload evidence and scripted checks do not establish what your relay emits.
+- [Forking](client-lifecycle.md) creates a saved ID, not an open session. [Kiro mode selection](session-modes.md) uses the `mode` selector, not the standard ACP mode path. [Steering](kiro-interactions.md) can overlap its own pending client prompt.
+- [Workflow creation and loading](kiro-workflows.md#create-or-load-explicitly) are explicit operations. Creation never invokes a workflow automatically. Loading can affect notification routing; use inspection for a snapshot.
+
+**Offline replay.** An external consumer of the alpha.9 packages processed 25 archived 3.12/3.14 captures (5,864 frames, 2,717 session updates). All 1,149 non-history session-info reports produced monitor activity; none of 147 history reports did. This checks filtering, not every projected field. Scripted calls used 80 recorded replies: 50 session creations with both mode surfaces, 14 workflow creations, six loads, nine inspections (including two refusals) and one steer. Two old negative workflow probes supplied only `sessionId` rather than `workflowId` and were excluded. No archived traffic ships in the packages.
+
+**Live V3 checks.** The packaged SDK ran against a signed-in CLI in separate empty **untrusted** workspaces. The synthetic agent and recipe were in a temporary `KIRO_HOME`, not the workspace. The agent had an empty tools list. No permission handler was installed. The parent reported the requested mode and `claude-opus-5.5` at `high`; the step recipe specified the same model and effort. These are configuration checks, not independent verification of the backend or cost.
+
+| Check | Observed result |
+| --- | --- |
+| Initial setup | Forking a fresh session failed with `-32603`. No model turn or workflow invocation followed. The 3.14 handler requires an effective message to fork from; the code alone does not identify the cause. |
+| Workflow, independent of fork | Discovery, creation, inspection and load showed one pending step. One invocation produced a matching worker ID, exact output marker in the node report and final inspection, completed run and a separate parent `workflow-complete-wake` ending normally. Two observed turns; no client prompt. |
+| Steering and populated fork | One client prompt. The queue and clear replies and notifications matched the steering ID. No injection was observed. The prompt returned its expected marker. The fork got a distinct saved ID; loading it replayed the assistant marker. No second prompt. |
+
+Clearing before a reported injection does not prove the model never saw the instruction. Replaying the marker does not prove future recall. This small workflow says nothing about tool approvals or workspace-local recipes in an untrusted workspace. For the explicit opt-ins, see [packaged checks](#run-the-packaged-checks).
+
 ## Alpha.8 additions (offline validation)
 
 - [Steering and consent](kiro-interactions.md), [MCP, event and configuration discovery](kiro-discovery.md), and [workflow notifications, reads and controls](kiro-workflows.md) have scripted coverage. The earlier live trials below do not validate these new APIs.
@@ -190,19 +208,34 @@ These are observations of one installation, not delivery guarantees or billing e
 
 ### Run the packaged checks
 
-`dotnet test --solution Acp.slnx` runs only offline tests. The live TUnit case in `tests/Kiro.Coordination.Tests` requires **both** a package-mode build and an explicit per-invocation environment value. Build from the repository root, after the ordinary restore has cached TUnit. Example for macOS/Linux using a fresh package cache and local sources only:
+`dotnet test --solution Acp.slnx` runs only offline tests. Each live TUnit case in `tests/Kiro.Coordination.Tests` requires **both** a package-mode build and an explicit per-invocation environment value. Build from the repository root, after the ordinary restore has cached TUnit. Example for macOS/Linux using a fresh package cache and local sources only:
 
 ```sh
 dotnet pack Acp.slnx -c Release -o artifacts/packages --no-restore
 scratch=$(mktemp -d)
 NUGET_PACKAGES="$scratch/cache" dotnet build tests/Kiro.Coordination.Tests -c Release \
-  -p:KiroPackageVersion=0.1.0-alpha.8 -p:ArtifactsPath="$scratch/build" \
+  -p:KiroPackageVersion=0.1.0-alpha.9 -p:ArtifactsPath="$scratch/build" \
   --source "$PWD/artifacts/packages" --source "$HOME/.nuget/packages"
 suite="$scratch/build/bin/Kiro.Coordination.Tests/release/Kiro.Coordination.Tests.dll"
-dotnet "$suite" --treenode-filter '/*/*/CoordinationControls/*'
+unset KIRO_LIVE_COORDINATION
+dotnet "$suite" # Offline controls; all three live cases should skip.
 ```
 
-**Billable.** With a signed-in CLI, choose one mode deliberately. Do not export this variable globally. The positive test grants workspace trust only to an empty scratch directory and checks it again before restart. It permits only exact one-time synthetic local sends and disclosure of `skill::conductor`. It grants no shell, file, policy, session-creation or persistent permissions. Host callbacks are not an OS sandbox.
+**Billable.** With a signed-in CLI, choose one mode deliberately. Do not export this variable globally. Host callbacks are not an OS sandbox and client deadlines are not spending caps.
+
+The two alpha.9 checks use separate scratch directories, no workspace trust, no approvals, no automatic retry and no workflow deletion RPC. Each starts one CLI process. See `TestResults/workflow-*.txt` or `TestResults/steering-*.txt` beside the test binary for redacted results. The checks below are independent, not a sequence to run automatically.
+
+```sh
+# One workflow invocation, no client prompts. Six minutes; abort on unexpected turns or a fourth start.
+KIRO_LIVE_COORDINATION=workflow-untrusted dotnet "$suite" --treenode-filter '/*/*/LiveWorkflow/*'
+```
+
+```sh
+# One client prompt, steer and clear, then fork and load. Three minutes; abort on another turn.
+KIRO_LIVE_COORDINATION=steering-untrusted dotnet "$suite" --treenode-filter '/*/*/LiveSteering/*'
+```
+
+**Peer coordination (separate).** The positive test grants workspace trust only to an empty scratch directory and checks it again before restart. It permits only exact one-time synthetic local sends and disclosure of `skill::conductor`. It grants no shell, file, policy, session-creation or persistent permissions.
 
 ```sh
 KIRO_LIVE_COORDINATION=trusted-scratch dotnet "$suite" --treenode-filter '/*/*/LiveCoordination/*'
@@ -210,7 +243,7 @@ KIRO_LIVE_COORDINATION=trusted-scratch dotnet "$suite" --treenode-filter '/*/*/L
 
 Alternatively use `KIRO_LIVE_COORDINATION=untrusted-control` to request a single send between linked, untrusted sessions. This mode arms no approvals and requires an explicit target authorization failure. The first run above predates this narrower control: its report recorded failed tools, not the diagnostic text. The new control's diagnostic classification has been checked with scripted frames only.
 
-Each invocation shares a 12-minute deadline, at most 10 client prompts and a stop at 24 observed live starts, including unsolicited turns. These are client limits, not a provider spending cap. The test stops on transport errors, lost turns, model routing/fallback or unexpected workflows. It records other failed observations independently, without retries. See `TestResults/coordination-*.txt` beside the test binary for stage results, counts and reported usage. The report excludes raw messages, IDs and credentials. Preserve it before removing the temporary build directory.
+Each peer coordination invocation has a 12-minute deadline, at most 10 client prompts and a stop at 24 observed live starts, including unsolicited turns. These are client limits, not a provider spending cap. The test stops on transport errors, lost turns, model routing/fallback or unexpected workflows. It records other failed observations independently, without retries. See `TestResults/coordination-*.txt` beside the test binary for stage results, counts and reported usage. The report excludes raw messages, IDs and credentials. Preserve it before removing the temporary build directory.
 
 ## Offline coordination checks (alpha.6)
 
@@ -229,7 +262,7 @@ Run `dotnet test --solution Acp.slnx` from the repository root. The TUnit cases 
 
 - Register before creating a session. `session/new` can return a catalog, or `config_option_update` can arrive before or after that reply. Match the session ID, not the order in which sessions were requested. Use a nonempty inline catalog if present, otherwise the latest early snapshot for that ID. Subsequent updates and write replies replace the snapshot in reader order, including removal of effort options.
 - Only offered model IDs are eligible. A successful RPC isn't confirmation. Check the returned `model.currentValue`, then read the selected row's `_meta.kiro.effortLevels` **again**. The adapter conservatively requires the session's `effortLevel` selector to offer the same value. Never use `defaultEffortLevel` as the selected effort. Check the reported model and effort together on the final reply.
-- A selection records the request and confirmed catalog. If the latest known configuration no longer matches at the start of enumeration, do not send the prompt. This is a local check, not a transaction with the agent. Serialize operations on the same session; prompts on different sessions may overlap.
+- A selection records the request and confirmed catalog. If the latest known configuration no longer matches at the start of enumeration, do not send the prompt. This is a local check, not a transaction with the agent. Serialize ordinary operations on the same session; prompts on different sessions may overlap. A prompt extension can overlap its own active prompt.
 - Keep the observed route separate from configuration. `session_info_update` may report `_meta.kiro.kind` of `model_routed` or `model_fallback`. Preserve missing targets as unknown. An absent report is not evidence that no routing occurred.
 - During `session/load`, stage matching configuration updates until a successful reply. A failed reload must not overwrite the prior catalog. Never treat a replayed tool call as a pending approval.
 - V3 permission requests may contain only a stub. The SDK keeps the original request separate from any preceding tool input. Pending tools are scoped to the active session and turn, not just the tool-call ID. Use `GetKiroPermission()` for Kiro's reported consent metadata; missing, malformed or conflicting information is not an authorization decision. No automatic approval policy is installed.
