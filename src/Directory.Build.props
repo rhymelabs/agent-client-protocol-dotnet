@@ -3,16 +3,18 @@
   <PropertyGroup>
     <IsPackable>true</IsPackable>
     <PackageId>RhymeLabs.$(MSBuildProjectName)</PackageId>
-    <RepositoryUrl>https://github.com/dwalleck/agent-client-protocol-dotnet</RepositoryUrl>
+    <RepositoryUrl>https://github.com/rhymelabs/agent-client-protocol-dotnet</RepositoryUrl>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
-    <Authors>Agent Client Protocol for .NET contributors</Authors>
+    <PackageProjectUrl>$(RepositoryUrl)</PackageProjectUrl>
+    <Authors>Rhyme Labs and contributors</Authors>
+    <PackageReleaseNotes>First NuGet prerelease of the .NET 11 ACP v1 contracts, streaming client and optional Kiro V3 adapter. Package IDs now use RhymeLabs.Acp; assembly names and namespaces remain Acp, Acp.Protocol and Acp.Kiro. No SDK API changes since alpha.9.</PackageReleaseNotes>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageTags>acp;agent-client-protocol;json-rpc</PackageTags>
     <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
   <ItemGroup>
-    <None Include="../../README.md;../../LICENSE;../../THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="/" />
+    <None Include="README.md;../../LICENSE;../../THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="/" />
     <None Include="../../schema/LICENSE" Pack="true" PackagePath="schema/" />
     <None Include="../../docs/*.md" Pack="true" PackagePath="docs/" />
   </ItemGroup>

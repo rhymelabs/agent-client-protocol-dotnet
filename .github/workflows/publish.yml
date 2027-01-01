@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   verify:
-    if: github.repository == 'dwalleck/agent-client-protocol-dotnet' && github.event.created && !github.event.deleted
+    if: github.repository == 'rhymelabs/agent-client-protocol-dotnet' && github.event.created && !github.event.deleted
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:

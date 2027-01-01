@@ -69,7 +69,7 @@ The first prompt included a new random depot tag and a rule for when to print it
 
 **Permission and stream observations.** On each turn the agent read the file, then streamed an `edit` as `in_progress` → `pending` → permission request → `completed`. The `str_replace` request named the `fs_write` capability but omitted `toolCall.rawInput`. The host matched the earlier invocation to the request, checked the session, workspace, exact file and consent, and selected `allow_once` once per turn. The only changed file was `DispatchLabel.cs`. History replay included the earlier tools without requiring approval. Neither `in_progress` nor `completed` is proof of a file change. Both prompt replies reported `end_turn`; no model routing or fallback was reported.
 
-**Cold model discovery.** The first reload with alpha.3 stopped *before* the second prompt. The reply displayed the right model and effort, but each selector offered only its current value. The model row had `value` and `name`, no Kiro metadata. Two read-only reproductions showed that a later `config_option_update` supplied the actual picker (25 models, five efforts on the requested model). See also [Cyril's observation of a cold load](https://github.com/dwalleck/cyril/blob/20ec248387328fcb9a596a268efc250091f2144b/docs/kiro-2.32.0-wire-audit.md).
+**Cold model discovery.** The first reload with alpha.3 stopped *before* the second prompt. The reply displayed the right model and effort, but each selector offered only its current value. The model row had `value` and `name`, no Kiro metadata. Two read-only reproductions showed that a later `config_option_update` supplied the actual picker (25 models, five efforts on the requested model). See also [Cyril's observation of a cold load](https://github.com/dwalleck/cyril/blob/7b9cd46e7859926771925b4b99cf0fcbf01b6442/docs/kiro-2.32.0-wire-audit.md#L94).
 
 Starting with alpha.4, `GetKiroModelsAsync` waits for a replacement when a loaded session presents that bare saved pair. The original values remain visible in `Initial` and `ConfigOptions`. Discovery has a 15-second deadline, not a fixed sleep. The follow-up used `ConfirmKiroModelAsync` to verify the refreshed selection without writing configuration, then prompted through the returned selection. A single model **with** Kiro metadata does not by itself delay discovery. The counts observed here are not thresholds.
 
@@ -212,9 +212,10 @@ These are observations of one installation, not delivery guarantees or billing e
 
 ```sh
 dotnet pack Acp.slnx -c Release -o artifacts/packages --no-restore
+version=$(dotnet msbuild src/Acp.Kiro/Acp.Kiro.csproj -nologo -p:Configuration=Release -getProperty:PackageVersion)
 scratch=$(mktemp -d)
 NUGET_PACKAGES="$scratch/cache" dotnet build tests/Kiro.Coordination.Tests -c Release \
-  -p:KiroPackageVersion=0.1.0-alpha.9 -p:ArtifactsPath="$scratch/build" \
+  -p:KiroPackageVersion="$version" -p:ArtifactsPath="$scratch/build" \
   --source "$PWD/artifacts/packages" --source "$HOME/.nuget/packages"
 suite="$scratch/build/bin/Kiro.Coordination.Tests/release/Kiro.Coordination.Tests.dll"
 unset KIRO_LIVE_COORDINATION
