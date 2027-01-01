@@ -1,24 +1,24 @@
 # Agent Client Protocol for .NET
 
-An independent, early-stage C# 15 client for [ACP](https://agentclientprotocol.com/protocol/v1/overview). Targets .NET 11. Not an official ACP SDK. NuGet package IDs use the `RhymeLabs.` prefix; assembly names and C# namespaces still start with `Acp`.
+Connect a .NET application to a coding agent, stream its replies and decide when to grant tool permissions. This is an independent [Agent Client Protocol v1](https://agentclientprotocol.com/protocol/v1/overview) client from Rhyme Labs, not an official ACP SDK.
+
+## Install
+
+With the .NET 11 SDK, run this in a `net11.0` project to install the prerelease client and its contracts:
+
+```sh
+dotnet package add RhymeLabs.Acp --version 0.1.0-alpha.10
+```
+
+For [Kiro CLI V3](#kiro-cli-v3), substitute `RhymeLabs.Acp.Kiro` in that command. For just the wire types, use `RhymeLabs.Acp.Protocol`. You only need one direct package reference. The C# 15 examples use `Acp`, `Acp.Protocol` and `Acp.Kiro` because the package prefix does not change the assembly names or namespaces.
+
+If the version is not yet on NuGet.org, [build it locally](#try-it-offline) and add `--source /absolute/path/to/artifacts/packages` to the install command.
+
+## Choose a package
 
 - **RhymeLabs.Acp.Protocol** — contracts generated from a pinned subset of the upstream v1 schema, with source-generated `System.Text.Json` metadata.
 - **RhymeLabs.Acp** — a client over two streams. List, create, fork, load, resume, close and delete sessions where supported, stream concurrent prompts in different sessions, change configuration, handle permissions and observe notifications. No runtime dependencies outside `RhymeLabs.Acp.Protocol` and .NET.
 - **RhymeLabs.Acp.Kiro** — optional Kiro CLI V3 extensions for model selection, permissions, routing, [turn monitoring and usage](#observe-kiro-between-prompts), [session relationships, peer messages and Conductor](#coordinate-kiro-sessions). References `RhymeLabs.Acp`; no additional runtime dependencies.
-
-## Try it offline
-
-From the repository root with the .NET 11 SDK:
-
-```sh
-dotnet test --solution Acp.slnx
-dotnet run --project tools/Generate -- --check
-dotnet pack Acp.slnx -c Release -o artifacts/packages
-```
-
-After the ordinary restore, `dotnet run --project tools/VerifyPackages` [verifies the three local packages offline](docs/verify-packages.md) with a fresh feed, cache and consumer. The [NuGet Trusted Publishing workflow](docs/publishing.md) runs this verifier and publishes its output without repacking.
-
-The default TUnit suite uses a scripted peer over byte streams. It sends hand-written JSON, not the SDK's own serialized replies. No agent, Rust toolchain, authentication, or model calls are required. Package restore may use the network.
 
 ## Drive an agent
 
@@ -87,7 +87,9 @@ static async Task<AcpSession> ReopenAsync(AcpClient client, string savedId, stri
 
 The callback runs on the reader, in wire order, for updates matching that ID during `session/load`. These can include configuration and other non-message updates. `OnSessionUpdate` still sees all updates; don't append the same history twice. A failed load can deliver partial history, so wait for success before committing it. The SDK never falls back to `session/new` or resends an old prompt.
 
-**Updating to alpha.9:** `AcpEvent` and `KiroActivity` add `SessionForked` (not `SessionOpened`). `KiroActivity` also adds eight [session reports](docs/kiro-session-reports.md). Review exhaustive switches. No new agent operation is automatic.
+**Updating from a local alpha.9 build:** Replace any `Acp.*` or `Acp` package references with the corresponding `RhymeLabs.*` IDs. Alpha.10 changes packaging and documentation, not the SDK API.
+
+**Earlier changes in alpha.9:** `AcpEvent` and `KiroActivity` add `SessionForked` (not `SessionOpened`). `KiroActivity` also adds eight [session reports](docs/kiro-session-reports.md). Review exhaustive switches. No new agent operation is automatic.
 
 **Earlier changes in alpha.8:** Rebuild consumers and check exhaustive switches. `session.Initial` is a `SessionStart` union of `NewSessionResponse`, `LoadSessionResponse` and `ResumeSessionResponse`. Use `session.Id` in all three cases. `UpdateScope` adds `DuringResume`, `AcpEvent` and `KiroActivity` add `SessionDeleted`, and `KiroActivity` also adds queued and cleared steering reports. See [alpha.7 additions](docs/kiro-v3.md#startup-acknowledgments-and-continuity-alpha7) if upgrading from alpha.6.
 
@@ -217,4 +219,18 @@ See [the coordination guide and evidence](docs/kiro-v3.md#session-coordination) 
 
 Use `AcpJson.Default` for serialization. Session updates, content blocks, configuration options, and permission outcomes use C# unions. Tagged unions select cases using the ACP discriminator, not the apparent object shape. Unknown tags have explicit cases; extension members are available through `Extra` and `_meta` through `Meta`. Nested types not yet projected remain `JsonElement` values. This is not a validating or byte-preserving proxy: optional null properties may be omitted on serialization. A method constant does not imply that the client implements it.
 
-Licensed under [Apache-2.0](LICENSE).
+## Try it offline
+
+From the repository root with the .NET 11 SDK:
+
+```sh
+dotnet test --solution Acp.slnx
+dotnet run --project tools/Generate -- --check
+dotnet pack Acp.slnx -c Release -o artifacts/packages
+```
+
+After the ordinary restore, `dotnet run --project tools/VerifyPackages` [verifies the three local packages offline](docs/verify-packages.md) with a fresh feed, cache and consumer. The [NuGet Trusted Publishing workflow](docs/publishing.md) runs this verifier and publishes its output without repacking.
+
+The default TUnit suite uses a scripted peer over byte streams. It sends hand-written JSON, not the SDK's own serialized replies. No agent, Rust toolchain, authentication, or model calls are required. Package restore may use the network.
+
+[Report a problem](https://github.com/rhymelabs/agent-client-protocol-dotnet/issues) · [Apache-2.0 license](LICENSE)
