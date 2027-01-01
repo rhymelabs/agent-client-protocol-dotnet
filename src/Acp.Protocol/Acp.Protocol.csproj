@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <Description>Schema-derived contracts for a subset of Agent Client Protocol v1.</Description>
+    <Description>Typed contracts and source-generated System.Text.Json metadata for a subset of Agent Client Protocol v1.</Description>
+    <PackageTags>$(PackageTags);contracts;system-text-json</PackageTags>
   </PropertyGroup>
 </Project>

@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <Description>Async .NET client for Agent Client Protocol v1 over streams.</Description>
+    <Description>Connect to Agent Client Protocol v1 agents over streams, manage concurrent sessions, stream prompt updates and handle permission requests.</Description>
+    <PackageTags>$(PackageTags);client;streaming</PackageTags>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Acp.Protocol/Acp.Protocol.csproj" />

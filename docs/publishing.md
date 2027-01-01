@@ -1,6 +1,8 @@
 # NuGet Trusted Publishing
 
-[The release workflow](../.github/workflows/publish.yml) handles the three libraries together. A branch push, PR, or local pack does not publish. A new version tag must point at a commit containing the workflow and match `v` plus the SDK's exact `PackageVersion` (including any prerelease suffix). Existing tags do not acquire new workflows. Do not move a release tag.
+On pull requests and pushes to `main`, `.github/workflows/ci.yml` builds the SDK, checks the generated contracts, runs the offline tests and verifies the packages in an isolated consumer. It has read-only repository access, no release environment and no OIDC permissions.
+
+Only `.github/workflows/publish.yml` publishes the three libraries. A new version tag must point at a commit containing the workflow and match `v` plus the SDK's exact `PackageVersion` (including any prerelease suffix). Existing tags do not acquire new workflows. Do not move a release tag.
 
 ## One-time setup
 
@@ -20,7 +22,7 @@
 
 ## What to review
 
-Before first publication, check a local Release pack with `dotnet pack Acp.slnx -c Release -o ./artifacts/packages` and run the [isolated consumer verification](verify-packages.md). Never upload a local build in place of the workflow artifact.
+Before tagging, review the version in `Directory.Build.props`, the release notes in `src/Directory.Build.props` and the installation example in the repository README. Check a local Release pack with `dotnet pack Acp.slnx -c Release -o ./artifacts/packages` and run the [isolated consumer verification](verify-packages.md). Inspect each package's own `README.md`, license, notices and dependency versions. Never upload a local build in place of the workflow artifact.
 
 - **Verify** has read-only source access, no OIDC permission and no release environment. It checks the version, builds the solution, checks generated contracts, runs the offline tests, then packs and verifies the actual NuGet dependency chain. The summary records the tagged commit and SHA-256 of each verified package. The artifact expires after seven days.
 - **Approve** only after checking the commit, workflow changes, package IDs, version, and checksums. Reject an unexpected tag or unreviewed workflow. A passing build is not approval.
