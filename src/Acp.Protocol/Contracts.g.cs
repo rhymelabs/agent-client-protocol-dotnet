@@ -129,6 +129,31 @@ public sealed record LoadSessionResponse : AcpObject
     [JsonPropertyName("configOptions")] public SessionConfigOption[]? ConfigOptions { get; init; }
 }
 
+public sealed record ResumeSessionRequest : AcpObject
+{
+    [JsonPropertyName("sessionId")] public required string SessionId { get; init; }
+    [JsonPropertyName("cwd")] public required string Cwd { get; init; }
+    [JsonPropertyName("additionalDirectories")] public string[]? AdditionalDirectories { get; init; }
+    [JsonPropertyName("mcpServers")] public JsonElement[]? McpServers { get; init; }
+    [JsonPropertyName("systemPrompt")] public JsonElement? SystemPrompt { get; init; }
+    [JsonPropertyName("configOptions")] public JsonElement[]? ConfigOptions { get; init; }
+}
+
+public sealed record ResumeSessionResponse : AcpObject
+{
+    [JsonPropertyName("modes")] public JsonElement? Modes { get; init; }
+    [JsonPropertyName("configOptions")] public SessionConfigOption[]? ConfigOptions { get; init; }
+}
+
+public sealed record DeleteSessionRequest : AcpObject
+{
+    [JsonPropertyName("sessionId")] public required string SessionId { get; init; }
+}
+
+public sealed record DeleteSessionResponse : AcpObject
+{
+}
+
 public sealed record ListSessionsRequest : AcpObject
 {
     [JsonPropertyName("cwd")] public string? Cwd { get; init; }
@@ -244,6 +269,29 @@ public sealed record SetSessionConfigOptionRequest : AcpObject
 public sealed record SetSessionConfigOptionResponse : AcpObject
 {
     [JsonPropertyName("configOptions")] public required SessionConfigOption[] ConfigOptions { get; init; }
+}
+
+public sealed record SessionMode : AcpObject
+{
+    [JsonPropertyName("id")] public required string Id { get; init; }
+    [JsonPropertyName("name")] public required string Name { get; init; }
+    [JsonPropertyName("description")] public string? Description { get; init; }
+}
+
+public sealed record SessionModeState : AcpObject
+{
+    [JsonPropertyName("currentModeId")] public required string CurrentModeId { get; init; }
+    [JsonPropertyName("availableModes")] public required SessionMode[] AvailableModes { get; init; }
+}
+
+public sealed record SetSessionModeRequest : AcpObject
+{
+    [JsonPropertyName("sessionId")] public required string SessionId { get; init; }
+    [JsonPropertyName("modeId")] public required string ModeId { get; init; }
+}
+
+public sealed record SetSessionModeResponse : AcpObject
+{
 }
 
 public union ConfigValue(string, bool);
@@ -589,6 +637,8 @@ internal sealed class SessionConfigOptionConverter() : TaggedConverter<SessionCo
 [JsonSerializable(typeof(ConfigOptionUpdate))]
 [JsonSerializable(typeof(ContentBlock))]
 [JsonSerializable(typeof(CurrentModeUpdate))]
+[JsonSerializable(typeof(DeleteSessionRequest))]
+[JsonSerializable(typeof(DeleteSessionResponse))]
 [JsonSerializable(typeof(EmbeddedResource))]
 [JsonSerializable(typeof(ImageContent))]
 [JsonSerializable(typeof(Implementation))]
@@ -611,6 +661,8 @@ internal sealed class SessionConfigOptionConverter() : TaggedConverter<SessionCo
 [JsonSerializable(typeof(RequestPermissionRequest))]
 [JsonSerializable(typeof(RequestPermissionResponse))]
 [JsonSerializable(typeof(ResourceLink))]
+[JsonSerializable(typeof(ResumeSessionRequest))]
+[JsonSerializable(typeof(ResumeSessionResponse))]
 [JsonSerializable(typeof(SelectedPermissionOutcome))]
 [JsonSerializable(typeof(SessionConfigBoolean))]
 [JsonSerializable(typeof(SessionConfigOption))]
@@ -622,10 +674,14 @@ internal sealed class SessionConfigOptionConverter() : TaggedConverter<SessionCo
 [JsonSerializable(typeof(SessionInfoUpdate))]
 [JsonSerializable(typeof(SessionMessage))]
 [JsonSerializable(typeof(SessionMessageChunk))]
+[JsonSerializable(typeof(SessionMode))]
+[JsonSerializable(typeof(SessionModeState))]
 [JsonSerializable(typeof(SessionNotification))]
 [JsonSerializable(typeof(SessionUpdate))]
 [JsonSerializable(typeof(SetSessionConfigOptionRequest))]
 [JsonSerializable(typeof(SetSessionConfigOptionResponse))]
+[JsonSerializable(typeof(SetSessionModeRequest))]
+[JsonSerializable(typeof(SetSessionModeResponse))]
 [JsonSerializable(typeof(SubagentUpdate))]
 [JsonSerializable(typeof(TextContent))]
 [JsonSerializable(typeof(ToolCall))]

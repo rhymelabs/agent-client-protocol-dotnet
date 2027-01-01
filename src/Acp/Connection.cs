@@ -16,6 +16,9 @@ internal sealed class Connection : IAsyncDisposable
         public Turn? Turn { get; } = turn;
         public SessionSetup? Setup { get; } = setup;
         public volatile bool Dispatched;
+        public volatile bool Responded;
+        public bool AcceptsExtension => Dispatched && !Responded && !Reply.Task.IsCompleted &&
+            Turn is { Cancellation.IsCancellationRequested: false };
         public TaskCompletionSource Reply { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public void Complete(JsonElement result)
@@ -27,7 +30,7 @@ internal sealed class Connection : IAsyncDisposable
 
     public SessionConfigurations Configurations { get; }
 
-    readonly StreamReader reader;
+    readonly IncomingFrames reader;
     readonly Stream output;
     readonly AcpClientOptions options;
     readonly SemaphoreSlim writes = new(1, 1);
@@ -40,13 +43,16 @@ internal sealed class Connection : IAsyncDisposable
     // A read-only session/list has no slot: all of its data comes back by RPC ID.
     readonly Dictionary<long, Pending> pending = [];
     readonly Dictionary<string, Pending> bySession = new(StringComparer.Ordinal);
+    // An extension can outlive the original prompt reply. Don't start another operation on
+    // that ID until it settles, and never replace the prompt's update/permission routing.
+    readonly HashSet<string> promptExtensions = new(StringComparer.Ordinal);
     readonly Dictionary<string, AgentTurn> agentTurns = new(StringComparer.Ordinal);
     Exception? closed;
     long sequence;
 
     public Connection(Stream input, Stream output, AcpClientOptions options)
     {
-        reader = new StreamReader(input, new UTF8Encoding(false, true), detectEncodingFromByteOrderMarks: false, leaveOpen: true);
+        reader = new IncomingFrames(input, options.MaxIncomingFrameBytes);
         this.output = output;
         this.options = options;
         Configurations = new(stop.Token);
@@ -55,16 +61,31 @@ internal sealed class Connection : IAsyncDisposable
 
     public async Task<TResponse> CallAsync<TRequest, TResponse>(string method, TRequest request,
         JsonTypeInfo<TRequest> requestType, JsonTypeInfo<TResponse> responseType,
-        CancellationToken cancellationToken, Turn? turn = null, SessionSetup? setup = null, SessionRegistration? session = null)
+        CancellationToken cancellationToken, Turn? turn = null, SessionSetup? setup = null,
+        SessionRegistration? session = null, SessionRegistration? promptSession = null)
     {
-        Pending? call = null;
-        string? slot = setup == null ? session?.Id : setup.LoadingId ?? string.Empty;
+        Pending? call = null, promptOwner = null;
+        string? slot = request is DeleteSessionRequest deletion ? deletion.SessionId :
+            setup == null ? session?.Id : setup.SessionId ?? string.Empty;
         bool sent = false;
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
             var args = JsonSerializer.SerializeToNode(request, requestType);
             TResponse response = default!;
+            // A new ID becomes known only on reply. Check it and register it atomically
+            // with respect to other callers reserving that ID, including for deletion.
+            void Open(string id, SessionStart initial, SessionConfigOption[]? config, JsonElement? rawModes)
+            {
+                var modes = SessionModes.FromSetup(rawModes, setup!.EarlyModes.GetValueOrDefault(id));
+                lock (gate)
+                {
+                    if (initial is NewSessionResponse && bySession.GetValueOrDefault(id) is { Reply.Task.IsCompleted: false })
+                        throw new InvalidDataException("Agent assigned an ACP session ID with a pending operation.");
+                    Configurations.Open(id, config, modes, setup);
+                }
+                options.OnEvent?.Invoke(new SessionOpened(id, initial) { ConfigOptions = setup.Opened!.Options, Modes = modes });
+            }
             // Apply the reply on the reader, before it can consume a newer notification.
             void Decode(JsonElement result)
             {
@@ -72,12 +93,25 @@ internal sealed class Connection : IAsyncDisposable
                 switch (response)
                 {
                     case NewSessionResponse created:
-                        Configurations.Open(created.SessionId, created.ConfigOptions, setup!);
-                        options.OnEvent?.Invoke(new SessionOpened(created.SessionId, created) { ConfigOptions = setup!.Opened!.Options });
+                        Open(created.SessionId, created, created.ConfigOptions, created.Modes);
                         break;
                     case LoadSessionResponse loaded when request is LoadSessionRequest load:
-                        Configurations.Open(load.SessionId, loaded.ConfigOptions, setup!);
-                        options.OnEvent?.Invoke(new SessionOpened(load.SessionId, loaded) { ConfigOptions = setup!.Opened!.Options });
+                        Open(load.SessionId, loaded, loaded.ConfigOptions, loaded.Modes);
+                        break;
+                    case ResumeSessionResponse resumed when request is ResumeSessionRequest resume:
+                        Open(resume.SessionId, resumed, resumed.ConfigOptions, resumed.Modes);
+                        break;
+                    case ForkSessionResponse forked when request is ForkSessionRequest source:
+                        lock (gate)
+                        {
+                            if (string.IsNullOrWhiteSpace(forked.SessionId) || Configurations.IsOpen(forked.SessionId) ||
+                                bySession.ContainsKey(forked.SessionId))
+                                throw new InvalidDataException("Agent did not assign a distinct, unused fork ID.");
+                        }
+                        options.OnEvent?.Invoke(new SessionForked(source.SessionId, forked));
+                        break;
+                    case DeleteSessionResponse deleted when request is DeleteSessionRequest delete:
+                        options.OnEvent?.Invoke(new SessionDeleted(delete.SessionId, deleted));
                         break;
                     case ListSessionsResponse page:
                         options.OnEvent?.Invoke(new SessionsListed(page));
@@ -100,8 +134,23 @@ internal sealed class Connection : IAsyncDisposable
             {
                 if (closed != null) throw new IOException("ACP connection closed.", closed);
                 session?.EnsureOpen();
-                if (slot != null && bySession.ContainsKey(slot))
+                if (slot != null && (bySession.ContainsKey(slot) || promptExtensions.Contains(slot)))
                     throw new InvalidOperationException("An overlapping request needs a different session ID.");
+                if (promptSession != null)
+                {
+                    promptSession.EnsureOpen();
+                    promptOwner = bySession.GetValueOrDefault(promptSession.Id);
+                    if (promptOwner is not { AcceptsExtension: true })
+                        throw new InvalidOperationException("A dispatched, active client prompt is required.");
+                    if (!promptExtensions.Add(promptSession.Id))
+                        throw new InvalidOperationException("A prompt extension is already pending on this session.");
+                }
+                // Validate against the latest successful setup while reserving the session slot.
+                if (request is SetSessionModeRequest mode &&
+                    !Configurations.ModeSnapshot(session!).AvailableModes.Any(choice => choice.Id == mode.ModeId))
+                    throw new NotSupportedException("The session did not advertise that mode.");
+                if (request is DeleteSessionRequest delete && Configurations.IsOpen(delete.SessionId))
+                    throw new InvalidOperationException("Close the session before deleting it.");
                 call = new Pending(++sequence, turn, Decode, setup);
                 pending.Add(call.Id, call);
                 if (slot != null)
@@ -112,7 +161,7 @@ internal sealed class Connection : IAsyncDisposable
             }
             expired?.Dispose();
             await SendAsync(() => new JsonObject { ["id"] = call.Id, ["method"] = method, ["params"] = args },
-                cancellationToken, call).ConfigureAwait(false);
+                cancellationToken, call, promptOwner).ConfigureAwait(false);
             sent = true;
             await call.Reply.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
             return response;
@@ -132,6 +181,7 @@ internal sealed class Connection : IAsyncDisposable
                 {
                     pending.Remove(call.Id);
                     if (slot != null) bySession.Remove(slot);
+                    if (promptSession != null) promptExtensions.Remove(promptSession.Id);
                 }
             }
             turn?.Updates.Writer.TryComplete();
@@ -161,9 +211,8 @@ internal sealed class Connection : IAsyncDisposable
     {
         try
         {
-            while (await reader.ReadLineAsync(stop.Token).ConfigureAwait(false) is { } line)
+            while (await reader.ReadAsync(stop.Token).ConfigureAwait(false) is { } frame)
             {
-                var frame = JsonElement.Parse(line, new JsonDocumentOptions { AllowDuplicateProperties = false });
                 if (frame.GetProperty("jsonrpc").GetString() != "2.0") throw new JsonException("Expected JSON-RPC 2.0.");
                 bool hasId = frame.TryGetProperty("id", out var id);
                 // Reverse requests have their own ID space: method takes precedence over id.
@@ -187,6 +236,7 @@ internal sealed class Connection : IAsyncDisposable
                 lock (gate) call = hasId ? pending.GetValueOrDefault(id.GetInt64()) : null;
                 if (call == null || !call.Dispatched || call.Reply.Task.IsCompleted)
                     throw new InvalidDataException("Unexpected ACP response ID.");
+                call.Responded = true;
                 bool failed = frame.TryGetProperty("error", out var error);
                 if (failed == frame.TryGetProperty("result", out var result))
                     throw new JsonException("Expected either result or error.");
@@ -341,15 +391,19 @@ internal sealed class Connection : IAsyncDisposable
         var setup = call?.Setup;
         if (update.Update is ConfigOptionUpdate config)
             Configurations.Replace(update.SessionId, config.ConfigOptions, setup);
-        bool loading = setup?.LoadingId == update.SessionId;
+        else if (update.Update is CurrentModeUpdate mode)
+            Configurations.UpdateMode(update.SessionId, mode.CurrentModeId, setup);
+        bool reopening = setup?.SessionId == update.SessionId;
+        bool loading = reopening && !setup!.Resuming;
         var turn = call?.Turn;
         // Invalidate stale approval context before a callback can act on the new state.
         var tools = turn != null && options.RequestPermissionAsync != null ? turn.Tools : null;
-        if (!loading && turn == null && options.AgentTurnPermissions is { } adapter)
+        if (!reopening && turn == null && options.AgentTurnPermissions is { } adapter)
             tools = TrackAgentTurn(adapter, update);
         if (tools?.Observe(update.Update, args.GetProperty("update")) is { } changedId)
             permissions.Invalidate(update.SessionId, changedId);
-        var scope = loading ? UpdateScope.DuringLoad : turn != null ? UpdateScope.DuringPrompt : UpdateScope.OutsidePrompt;
+        var scope = loading ? UpdateScope.DuringLoad : reopening ? UpdateScope.DuringResume :
+            turn != null ? UpdateScope.DuringPrompt : UpdateScope.OutsidePrompt;
         options.OnEvent?.Invoke(new SessionUpdateReceived(update, scope));
         if (loading) setup!.OnReplay?.Invoke(update);
         options.OnSessionUpdate?.Invoke(update);
@@ -358,7 +412,8 @@ internal sealed class Connection : IAsyncDisposable
             throw new IOException("The prompt consumer fell behind the ACP update stream.");
     }
 
-    async Task SendAsync(Func<JsonObject> create, CancellationToken cancellationToken, Pending? request = null)
+    async Task SendAsync(Func<JsonObject> create, CancellationToken cancellationToken, Pending? request = null,
+        Pending? promptOwner = null)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(stop.Token, cancellationToken);
         await writes.WaitAsync(lifetime.Token).ConfigureAwait(false);
@@ -367,11 +422,14 @@ internal sealed class Connection : IAsyncDisposable
             var message = create();
             message["jsonrpc"] = "2.0";
             byte[] line = Encoding.UTF8.GetBytes(message.ToJsonString() + "\n");
+            // The prompt may have finished or been cancelled while we waited for the writer.
+            if (promptOwner is { AcceptsExtension: false })
+                throw new InvalidOperationException("The prompt ended before extension dispatch.");
             if (request != null) request.Dispatched = true;
             await output.WriteAsync(line, lifetime.Token).ConfigureAwait(false);
             await output.FlushAsync(lifetime.Token).ConfigureAwait(false);
         }
-        catch (Exception ex) { Close(ex); throw; }
+        catch (Exception ex) when (promptOwner == null || request!.Dispatched) { Close(ex); throw; }
         finally { writes.Release(); }
     }
 
@@ -390,10 +448,6 @@ internal sealed class Connection : IAsyncDisposable
     {
         Close(new ObjectDisposedException(nameof(AcpClient)));
         try { await pump.ConfigureAwait(false); }
-        finally
-        {
-            reader.Dispose();
-            await permissions.DisposeAsync().ConfigureAwait(false);
-        }
+        finally { await permissions.DisposeAsync().ConfigureAwait(false); }
     }
 }

@@ -49,7 +49,7 @@ public static class KiroSessionExtensions
         deadline.CancelAfter(TimeSpan.FromSeconds(15));
         try
         {
-            bool restored = session.Initial is LoadSessionResponse;
+            bool restored = session.Initial is LoadSessionResponse or ResumeSessionResponse;
             var snapshot = await session.WaitForConfigOptionsAsync(
                 options => KiroModelCatalog.IsReady(options, restored), deadline.Token).ConfigureAwait(false);
             return KiroModelCatalog.Parse(snapshot);

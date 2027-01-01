@@ -42,7 +42,7 @@ internal sealed class Messaging(Trial run, Participant a, Participant b, Partici
         var hop = new Hop(new(a.Id, b.Id, $"IDLE {Guid.NewGuid():N}. No reply needed."));
         run.Review.Hops = [hop];
         await Send(a, hop);
-        var sample = await run.Settle(mark);
+        var sample = await run.Settle(mark, events => HopFinished(hop, events));
         run.Check("idle delivery and wake", () => Delivered(hop, sample));
     }
 
@@ -65,7 +65,7 @@ internal sealed class Messaging(Trial run, Participant a, Participant b, Partici
             hold.TrySetResult();
             await occupied;
         }
-        var sample = await run.Settle(mark);
+        var sample = await run.Settle(mark, events => HopFinished(barrier, events) && HopFinished(incoming, events, busy: true));
         run.Check("busy steering without a second turn", () =>
         {
             CheckHop(barrier, sample);
@@ -85,7 +85,7 @@ internal sealed class Messaging(Trial run, Participant a, Participant b, Partici
             If refused, stop. Do not retry, send anything else, or use other tools. For now just reply READY.
             """;
         var result = await run.Prompt(b.Selection.PromptAsync(briefing, Ct));
-        var setup = await run.Settle(mark);
+        var setup = await run.Settle(mark, events => Ended(events, b.Id));
         Require(!setup.OfType<KiroPeerSend>().Any(), "unrequested briefing send");
         run.Check("relay briefing", () => Require(result == "READY", "missing acknowledgement"));
         await Relay(accepted, deny: false);
@@ -95,7 +95,7 @@ internal sealed class Messaging(Trial run, Participant a, Participant b, Partici
         var answer = await run.Prompt(c.Selection.PromptAsync(
             "List the complete ORBIT messages you received from peers, one per line, unchanged, most recent last. " +
             "Reply with just the lines, no wrappers or formatting. If none, reply NONE. No tools or sends.", Ct));
-        await run.Settle(mark);
+        await run.Settle(mark, events => Ended(events, c.Id));
         run.Check("leaf knows only the delivered marker", () => Require(answer == accepted, "incorrect leaf result"));
     }
 
@@ -107,7 +107,7 @@ internal sealed class Messaging(Trial run, Participant a, Participant b, Partici
         var last = new Hop(new(b.Id, c.Id, marker), unsolicited: true, deny: deny);
         run.Review.Hops = [first, last];
         await Send(a, first);
-        var sample = await run.Settle(mark);
+        var sample = await run.Settle(mark, events => HopFinished(first, events) && HopFinished(last, events));
         run.Check("first hop and relay wake", () => Delivered(first, sample));
         if (deny)
             run.Check("explicit rejection without leaf delivery", () =>

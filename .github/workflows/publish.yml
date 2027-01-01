@@ -1,0 +1,119 @@
+name: Publish NuGet packages
+
+on:
+  push:
+    tags: ['v[0-9]*.[0-9]*.[0-9]*']
+
+permissions: {}
+
+env:
+  DOTNET_NOLOGO: 'true'
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+
+concurrency:
+  group: nuget-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.repository == 'rhymelabs/agent-client-protocol-dotnet' && github.event.created && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      checksums: ${{ steps.pack.outputs.checksums }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - name: Match the release tag to the SDK version
+        shell: bash
+        run: |
+          version=$(dotnet msbuild src/Acp.Kiro/Acp.Kiro.csproj -nologo -p:Configuration=Release -getProperty:PackageVersion)
+          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Expected tag v$version for this commit."
+            exit 1
+          fi
+      - name: Build, check generated contracts and run offline tests
+        shell: bash
+        run: |
+          dotnet build Acp.slnx -c Release
+          dotnet run --project tools/Generate -c Release --no-build -- --check
+          dotnet test --solution Acp.slnx -c Release --no-build
+      - name: Pack once and test the isolated NuGet consumer
+        id: pack
+        shell: bash
+        run: |
+          dotnet run --project tools/VerifyPackages -c Release -- --output artifacts/verified
+          cd artifacts/verified
+          checksums=$(sha256sum ./*.nupkg)
+          printf 'checksums<<EOF\n%s\nEOF\n' "$checksums" >> "$GITHUB_OUTPUT"
+          printf 'Verified commit: %s\n\n~~~\n%s\n~~~\n' "$GITHUB_SHA" "$checksums" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload only verified packages
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nuget-${{ github.run_attempt }}
+          path: artifacts/verified/*.nupkg
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      id-token: write
+    steps:
+      # No source checkout, build, or execution of repository scripts in the OIDC job.
+      - name: Download the approved artifact by ID
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.verify.outputs.artifact-id }}
+          merge-multiple: true
+          digest-mismatch: error
+          path: packages
+      - name: Require the same three packages before requesting credentials
+        working-directory: packages
+        shell: bash
+        env:
+          CHECKSUMS: ${{ needs.verify.outputs.checksums }}
+        run: |
+          files=(./*.nupkg)
+          if [[ ${#files[@]} != 3 ]]; then
+            echo '::error::Expected exactly three NuGet packages.'
+            exit 1
+          fi
+          for id in RhymeLabs.Acp.Protocol RhymeLabs.Acp RhymeLabs.Acp.Kiro; do
+            if [[ ! -f "$id.${GITHUB_REF_NAME#v}.nupkg" ]]; then
+              echo "::error::Missing $id for this tag."
+              exit 1
+            fi
+          done
+          actual=$(sha256sum "${files[@]}")
+          [[ "$actual" == "$CHECKSUMS" ]] || {
+            echo '::error::The downloaded packages do not match the verified build.'
+            exit 1
+          }
+      - name: Exchange GitHub OIDC identity for a short-lived NuGet key
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+        id: login
+        with:
+          user: ${{ secrets.NUGET_USER }}
+      - name: Publish in dependency order
+        working-directory: packages
+        shell: bash
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: |
+          : "${NUGET_API_KEY:?NuGet login did not return a temporary key}"
+          for id in RhymeLabs.Acp.Protocol RhymeLabs.Acp RhymeLabs.Acp.Kiro; do
+            dotnet nuget push "$id.${GITHUB_REF_NAME#v}.nupkg" --no-symbols \
+              --source https://api.nuget.org/v3/index.json --api-key "$NUGET_API_KEY"
+          done

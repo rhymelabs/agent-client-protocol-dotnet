@@ -11,11 +11,13 @@ string[] records = [
     "InitializeRequest", "InitializeResponse", "AgentCapabilities", "ClientCapabilities", "Implementation",
     "ClientSessionCapabilities", "SessionConfigOptionsCapabilities", "BooleanConfigOptionCapabilities",
     "NewSessionRequest", "NewSessionResponse", "LoadSessionRequest", "LoadSessionResponse",
+    "ResumeSessionRequest", "ResumeSessionResponse", "DeleteSessionRequest", "DeleteSessionResponse",
     "ListSessionsRequest", "ListSessionsResponse", "SessionInfo", "CloseSessionRequest", "CloseSessionResponse",
     "PromptRequest", "PromptResponse", "CancelNotification",
     "SessionNotification", "ToolCallUpdate", "ToolCallLocation", "RequestPermissionRequest",
     "PermissionOption", "RequestPermissionResponse", "SessionConfigSelectOption", "SessionConfigSelectGroup",
-    "SetSessionConfigOptionRequest", "SetSessionConfigOptionResponse"
+    "SetSessionConfigOptionRequest", "SetSessionConfigOptionResponse",
+    "SessionMode", "SessionModeState", "SetSessionModeRequest", "SetSessionModeResponse"
 ];
 string[] unions = ["SessionUpdate", "ContentBlock", "RequestPermissionOutcome", "SessionConfigOption"];
 var output = new StringBuilder();
@@ -97,6 +99,7 @@ string TypeOf(JsonNode spec)
     if (spec["$ref"] is { } reference)
     {
         string name = RefName(reference);
+        if (name == "SessionModeState") return "JsonElement"; // Preserve the raw setup Modes API.
         if (records.Contains(name) || unions.Contains(name)) return name;
         if (name == "SessionConfigSelectOptions") return "JsonElement[]"; // flat or grouped
         var target = schema[name]!;

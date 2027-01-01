@@ -13,18 +13,49 @@ internal static class Evidence
         if (!condition) throw new CheckFailed(label);
     }
 
-    public sealed record TargetRefusal(string Session, string Tool);
-
-    public static void TargetDenied(KiroPeerRequest send, object[] events)
+    public static void ClearedWithoutInjection(string source, string message, object[] events)
     {
+        int queue = Array.FindIndex(events, e => e is KiroSteeringQueued q && q.SessionId == source && q.MessageId == message);
+        int clear = Array.FindIndex(events, e => e is KiroSteeringCleared c && c.SessionId == source &&
+            c.MatchedQueuedMessageIds.Contains(message));
+        Require(queue >= 0 && clear > queue, "missing ordered queue and clear evidence");
+        Require(!events.OfType<KiroSteeringInjected>().Any(i => i.SessionId == source && i.MessageId == message),
+            "observed steering injection");
+    }
+
+    public sealed record TargetRefusal(string Session, string Tool, string Recipient);
+
+    public static void TargetDenied(KiroPeerRequest send, object[] events, int hostDeclines)
+    {
+        Require(hostDeclines == 0, "unexpected host permission request");
         SingleTurn(events, send.SenderSessionId, UpdateScope.DuringPrompt);
         Require(events.OfType<KiroPeerSend>().ToArray() is [{ Phase: KiroPeerSendPhase.Attempted } start,
             { Phase: KiroPeerSendPhase.ToolFailed } failure] && start.SessionId == send.SenderSessionId &&
             start.RecipientSessionId == send.RecipientSessionId && start.Message == send.Message &&
             failure.SessionId == start.SessionId && failure.ToolCallId == start.ToolCallId &&
-            events.Contains(new TargetRefusal(start.SessionId, start.ToolCallId)), "missing explicit target denial");
+            failure.RecipientSessionId == send.RecipientSessionId && failure.Message == send.Message &&
+            events.OfType<TargetRefusal>().ToArray() is [var denial] &&
+            denial == new TargetRefusal(start.SessionId, start.ToolCallId, send.RecipientSessionId), "missing explicit target denial");
         Require(!events.OfType<KiroPeerMessage>().Any() && !events.OfType<KiroTurn>().Any(t => t.SessionId == send.RecipientSessionId),
             "unexpected recipient activity");
+    }
+
+    public static bool Ended(object[] events, string session) =>
+        events.OfType<KiroTurn>().Any(t => t.SessionId == session && t.Phase == KiroTurnPhase.Ended);
+
+    // Readiness is not a verdict: CheckHop still validates exact identities, counts and outcomes.
+    public static bool HopFinished(Hop hop, object[] events, bool busy = false)
+    {
+        var send = hop.Send;
+        if (!Ended(events, send.SenderSessionId) || !events.OfType<KiroPeerSend>().Any(s =>
+            s.SessionId == send.SenderSessionId && s.RecipientSessionId == send.RecipientSessionId &&
+            s.Message == send.Message && s.Phase is KiroPeerSendPhase.ToolCompleted or KiroPeerSendPhase.ToolFailed))
+            return false;
+        if (hop.Deny) return true;
+        return Ended(events, send.RecipientSessionId) && events.OfType<KiroPeerMessage>().Any(m =>
+            m.SessionId == send.RecipientSessionId && m.CallerSessionId == send.SenderSessionId && m.Message == send.Message &&
+            (!busy || events.OfType<KiroSteeringInjected>().Any(i => i.SessionId == m.SessionId &&
+                i.CallerSessionId == m.CallerSessionId && i.NotifyId == m.NotifyId)));
     }
 
     public static KiroPeerMessage? CheckHop(Hop hop, object[] events)

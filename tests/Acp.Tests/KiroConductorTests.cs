@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Acp.Kiro;
 
 namespace Acp.Tests;
@@ -19,10 +20,10 @@ public class KiroConductorTests
         var creating = client.CreateKiroSessionAsync(Environment.CurrentDirectory, tools, peer.Deadline);
         var create = await peer.ReceiveAsync("session/new");
         var sent = create.GetProperty("params").GetProperty("_meta").GetProperty("kiro").GetProperty("settings").GetProperty("sessionTools");
-        await Assert.That(sent.GetProperty("awareness").GetProperty("enabled").GetBoolean()).IsTrue();
-        await Assert.That(sent.GetProperty("messaging").GetProperty("enabled").GetBoolean()).IsTrue();
-        await Assert.That(sent.GetProperty("local").GetProperty("enabled").GetBoolean()).IsFalse();
-        await Assert.That(sent.TryGetProperty("cloud", out _)).IsFalse();
+        var expected = JsonElement.Parse("""
+            {"awareness":{"enabled":true},"messaging":{"enabled":true},"local":{"enabled":false},"conductor":{"enabled":true}}
+            """);
+        await Assert.That(JsonElement.DeepEquals(sent, expected)).IsTrue();
         await peer.ReplyAsync(create, $$"""{"sessionId":"A","configOptions":[{{Switch}}]}""");
         var a = await creating;
         await Assert.That(a.GetKiroSessionTools() is { Conductor: false, Awareness: null, Cloud: null }).IsTrue();
@@ -30,7 +31,7 @@ public class KiroConductorTests
         var loading = client.LoadKiroSessionAsync("A", Environment.CurrentDirectory, tools, peer.Deadline);
         var load = await peer.ReceiveAsync("session/load");
         var settings = load.GetProperty("params").GetProperty("_meta").GetProperty("kiro").GetProperty("settings");
-        await Assert.That(settings.GetProperty("sessionTools").GetRawText()).IsEqualTo(sent.GetRawText());
+        await Assert.That(JsonElement.DeepEquals(settings.GetProperty("sessionTools"), expected)).IsTrue();
         await peer.AnnounceAsync("A", $"[{On}]");
         await peer.ReplyAsync(load, "{}");
         await loading;

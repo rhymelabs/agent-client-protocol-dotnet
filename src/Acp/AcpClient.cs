@@ -5,6 +5,10 @@ namespace Acp;
 
 public sealed record AcpClientOptions
 {
+    /// <summary>Maximum incoming UTF-8 bytes per JSON-RPC frame, excluding LF or CRLF. Default: 8 MiB.</summary>
+    /// <remarks>Must be positive and at most Array.MaxLength - 2. Overflow fails the connection.</remarks>
+    public int MaxIncomingFrameBytes { get; init; } = 8 * 1024 * 1024;
+
     /// <summary>Observe all sessions, including unsolicited updates, extension notifications and disconnect.</summary>
     /// <remarks>Runs synchronously on the reader. Do not block, throw or reenter the client.</remarks>
     public Action<AcpEvent>? OnEvent { get; init; }
@@ -66,10 +70,15 @@ public sealed class AcpClient : IAsyncDisposable
     public Task<JsonElement> CallExtensionAsync(string method, JsonElement parameters,
         CancellationToken cancellationToken = default)
     {
+        ValidateExtension(method, parameters);
+        return connection.CallAsync(method, parameters, AcpJson.Default.JsonElement, AcpJson.Default.JsonElement, cancellationToken);
+    }
+
+    internal static void ValidateExtension(string method, JsonElement parameters)
+    {
         ArgumentException.ThrowIfNullOrWhiteSpace(method);
         if (method.Length < 2 || method[0] != '_') throw new ArgumentException("Expected an ACP extension method.", nameof(method));
         if (parameters.ValueKind != JsonValueKind.Object) throw new ArgumentException("Expected an object.", nameof(parameters));
-        return connection.CallAsync(method, parameters, AcpJson.Default.JsonElement, AcpJson.Default.JsonElement, cancellationToken);
     }
 
     bool Advertised(string method) => Agent.AgentCapabilities?.SessionCapabilities is
@@ -88,6 +97,21 @@ public sealed class AcpClient : IAsyncDisposable
             AcpJson.Default.ListSessionsResponse, cancellationToken);
     }
 
+    /// <summary>Ask the agent to delete a saved session from its list. Never implicitly closes an open session.</summary>
+    /// <remarks>Requires sessionCapabilities.delete and an ID not open or busy on this connection.
+    /// If interrupted after dispatch, the outcome may be unknown. No automatic retry.</remarks>
+    public Task<DeleteSessionResponse> DeleteSessionAsync(string sessionId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        if (!Advertised("delete")) throw new NotSupportedException("The agent did not advertise session/delete.");
+        var request = new DeleteSessionRequest { SessionId = sessionId };
+        return connection.CallAsync(AcpMethods.SessionDelete, request, AcpJson.Default.DeleteSessionRequest,
+            AcpJson.Default.DeleteSessionResponse, cancellationToken);
+    }
+
+    AcpSession Opened(SessionSetup setup, SessionStart initial) =>
+        new(connection, setup.Opened!, initial, Advertised("close"), Advertised("fork"));
+
     public Task<AcpSession> CreateSessionAsync(string workingDirectory, CancellationToken cancellationToken = default) =>
         CreateSessionAsync(new NewSessionRequest { Cwd = workingDirectory, McpServers = [] }, cancellationToken);
 
@@ -99,7 +123,7 @@ public sealed class AcpClient : IAsyncDisposable
         var setup = new SessionSetup();
         var response = await connection.CallAsync(AcpMethods.SessionNew, request, AcpJson.Default.NewSessionRequest,
             AcpJson.Default.NewSessionResponse, cancellationToken, setup: setup).ConfigureAwait(false);
-        return new AcpSession(connection, setup.Opened!, response, Advertised("close"));
+        return Opened(setup, response);
     }
 
     /// <summary>Load an existing session using the original absolute workspace path. Never creates a replacement.</summary>
@@ -125,7 +149,22 @@ public sealed class AcpClient : IAsyncDisposable
         var setup = new SessionSetup(request.SessionId, onReplay);
         var response = await connection.CallAsync(AcpMethods.SessionLoad, request, AcpJson.Default.LoadSessionRequest,
             AcpJson.Default.LoadSessionResponse, cancellationToken, setup: setup).ConfigureAwait(false);
-        return new AcpSession(connection, setup.Opened!, response, Advertised("close"));
+        return Opened(setup, response);
+    }
+
+    /// <summary>Resume a saved session without requesting history. Never falls back to load or new.</summary>
+    public async Task<AcpSession> ResumeSessionAsync(string sessionId, string workingDirectory,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        if (!Path.IsPathFullyQualified(workingDirectory))
+            throw new ArgumentException("ACP requires an absolute path.", nameof(workingDirectory));
+        if (!Advertised("resume")) throw new NotSupportedException("The agent did not advertise session/resume.");
+        var request = new ResumeSessionRequest { SessionId = sessionId, Cwd = workingDirectory };
+        var setup = new SessionSetup(sessionId, Resuming: true);
+        var response = await connection.CallAsync(AcpMethods.SessionResume, request, AcpJson.Default.ResumeSessionRequest,
+            AcpJson.Default.ResumeSessionResponse, cancellationToken, setup: setup).ConfigureAwait(false);
+        return Opened(setup, response);
     }
 
     public ValueTask DisposeAsync() => connection.DisposeAsync();

@@ -2,21 +2,23 @@ using Acp.Protocol;
 
 namespace Acp;
 
-// Only session/new needs to buffer unknown IDs. For load the request already names the session.
-internal sealed record SessionSetup(string? LoadingId = null, Action<SessionNotification>? OnReplay = null)
+// Only session/new needs to buffer unknown IDs. Load and resume name the session up front.
+internal sealed record SessionSetup(string? SessionId = null, Action<SessionNotification>? OnReplay = null, bool Resuming = false)
 {
     public Dictionary<string, SessionConfigOption[]> Early { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, string> EarlyModes { get; } = new(StringComparer.Ordinal);
     // Captured on the reader, before another operation can close and reopen the same ID.
     public SessionRegistration? Opened { get; set; }
 }
 
-// Reloading an open ID shares its registration. Loading after a close creates a new
+// Loading or resuming an open ID shares its registration. After a close, create a new
 // one: an old session handle must never operate on the reopened session.
 internal sealed class SessionRegistration(string id)
 {
     public string Id { get; } = id;
     public volatile bool Closed;
     public IReadOnlyList<SessionConfigOption> Options { get; set; } = [];
+    public SessionModes Modes { get; set; } = new(null, []);
     public TaskCompletionSource? Changed { get; set; }
 
     public void SignalChange()
@@ -49,6 +51,15 @@ internal sealed class SessionConfigurations(CancellationToken disconnected)
         }
     }
 
+    public SessionModes ModeSnapshot(SessionRegistration session)
+    {
+        lock (gate)
+        {
+            session.EnsureOpen();
+            return session.Modes;
+        }
+    }
+
     public void Close(string sessionId)
     {
         lock (gate)
@@ -60,17 +71,32 @@ internal sealed class SessionConfigurations(CancellationToken disconnected)
         }
     }
 
-    public void Open(string sessionId, SessionConfigOption[]? inline, SessionSetup setup)
+    public void Open(string sessionId, SessionConfigOption[]? inline, SessionModes modes, SessionSetup setup)
     {
         if (string.IsNullOrWhiteSpace(sessionId)) throw new InvalidDataException("Empty ACP session ID.");
         var options = inline is { Length: > 0 } ? inline : setup.Early.GetValueOrDefault(sessionId) ?? [];
         lock (gate)
         {
             if (!current.TryGetValue(sessionId, out var session)) current.Add(sessionId, session = new(sessionId));
-            else if (setup.LoadingId == null)
+            else if (setup.SessionId == null)
                 throw new InvalidDataException("Agent reused an active session ID for session/new.");
             setup.Opened = session;
+            session.Modes = modes;
             Publish(session, options);
+        }
+    }
+
+    public void UpdateMode(string sessionId, string modeId, SessionSetup? setup)
+    {
+        lock (gate)
+        {
+            if (setup?.SessionId == sessionId || !current.TryGetValue(sessionId, out var session))
+            {
+                if (setup != null && (setup.SessionId == null || setup.SessionId == sessionId))
+                    setup.EarlyModes[sessionId] = modeId;
+                return;
+            }
+            session.Modes = session.Modes with { CurrentModeId = modeId };
         }
     }
 
@@ -78,10 +104,10 @@ internal sealed class SessionConfigurations(CancellationToken disconnected)
     {
         lock (gate)
         {
-            // Stage replayed snapshots until the load succeeds, even when reloading an open session.
-            if (setup?.LoadingId == sessionId || !current.TryGetValue(sessionId, out var session))
+            // Stage snapshots until load or resume succeeds, even for an already open session.
+            if (setup?.SessionId == sessionId || !current.TryGetValue(sessionId, out var session))
             {
-                if (setup != null && (setup.LoadingId == null || setup.LoadingId == sessionId))
+                if (setup != null && (setup.SessionId == null || setup.SessionId == sessionId))
                     setup.Early[sessionId] = options;
                 return;
             }
